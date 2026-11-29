@@ -89,9 +89,11 @@ test("stubbed client produces a report", async () => {
     expect(seen.filter((entry) => entry === `with-skill:${task.prompt}`)).toHaveLength(trials);
   }
 
-  const report = renderReport(summarize(records), { model: "stub", trials });
+  const report = renderReport(summarize(records), { model: "stub", trials, concurrency: 6 });
   console.log(`\nSTUB REPORT\n${report}`);
-  expect(report).toContain("Model: `stub`");
+  expect(report).toContain(
+    "Model: `stub` · Trials per condition: 2 · Concurrency: 6 · Attempts: 12 · Retries: 0",
+  );
   expect(report).toContain("## Graders");
   expect(report).toContain("| animate | dropdown | no-layout-animation | 0/2 | 2/2 |");
   expect(report).toContain("| animate | modal | max-duration | 0/2 | 2/2 |");
@@ -147,7 +149,9 @@ test("a thrown trial is recorded and the run continues", async () => {
   expect(records[0]?.error).toBe("connection reset");
   expect(records[0]?.attempts).toBe(1);
   expect(records[0]?.passed).toBe(false);
-  expect(records[0]?.graders).toEqual([]);
+  expect(records[0]?.graders).toEqual(
+    task.graders.map((name) => ({ name, pass: false, reason: "request failed" })),
+  );
   expect(records[0]?.output).toBe("");
   expect(records[0]?.latencyMs).toBeGreaterThanOrEqual(0);
   expect(records[1]?.error).toBeNull();
@@ -155,7 +159,8 @@ test("a thrown trial is recorded and the run continues", async () => {
   const report = renderReport(summarize(records), { model: "stub", trials: 2 });
   expect(report).toContain("| animate | dropdown | 1/2 (50%) | 2/2 (100%) | +50% |");
   expect(report).toContain("| animate | dropdown | baseline | 0 | 1 |");
-  expect(report).toContain("| animate | dropdown | enter-ease-out | 1/1 | 2/2 |");
+  expect(report).toContain("| animate | dropdown | enter-ease-out | 1/2 | 2/2 |");
+  expect(report).toContain("| animate | dropdown | max-duration | 1/2 | 2/2 |");
 });
 
 test("report counts trials that return no code", async () => {
@@ -667,6 +672,61 @@ test("backoff jitters between half and the full delay, then caps at 30s", async 
   ]);
 });
 
+test("retries a transport error and a timeout, and does not retry other failures", async () => {
+  const task = firstTask();
+  const cases: Array<{ error: Error; retryable: boolean }> = [
+    { error: new TypeError("fetch failed"), retryable: true },
+    {
+      error: new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+      retryable: true,
+    },
+    { error: new Error("fetch failed", { cause: new TypeError("fetch failed") }), retryable: true },
+    {
+      error: new Error("The operation was aborted due to timeout", {
+        cause: new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+      }),
+      retryable: true,
+    },
+    { error: new Error("fetch failed"), retryable: false },
+    { error: new ApiError(400, "no", null), retryable: false },
+  ];
+  for (const { error, retryable } of cases) {
+    let calls = 0;
+    const waits: number[] = [];
+    const records = await runEval({
+      tasks: [task],
+      skills: skillMap([task]),
+      client: {
+        async complete() {
+          calls += 1;
+          throw error;
+        },
+      },
+      model: "stub",
+      trials: 1,
+      concurrency: 1,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+      random: () => 0,
+    });
+    const perJob = retryable ? [500, 1_000, 2_000] : [];
+    expect({
+      message: error.message,
+      calls,
+      attempts: records.map((record) => record.attempts),
+      waits,
+      passed: records.map((record) => record.passed),
+    }).toEqual({
+      message: error.message,
+      calls: retryable ? 8 : 2,
+      attempts: retryable ? [4, 4] : [1, 1],
+      waits: [...perJob, ...perJob],
+      passed: [false, false],
+    });
+  }
+});
+
 test("a plain error is recorded once and the other trials still run", async () => {
   const task = firstTask();
   let calls = 0;
@@ -870,18 +930,67 @@ test("eval rejects a bad --concurrency before it touches the key", () => {
   expect(flagWins.stderr).not.toContain("positive integer");
 });
 
-test("client redacts the api key from a failed request", async () => {
+test("client redacts the api key from a failed request and keeps the cause", async () => {
   const original = globalThis.fetch;
+  const cause = new Error("network down secret-key");
   globalThis.fetch = async () => {
-    throw new Error("network down secret-key");
+    throw cause;
   };
   try {
-    await expect(
-      createXaiClient("secret-key").complete({
+    const error = await createXaiClient("secret-key")
+      .complete({
         model: "grok-4.7",
         messages: [{ role: "user", content: "hi" }],
-      }),
-    ).rejects.toThrow("network down [redacted]");
+      })
+      .then(
+        () => {
+          throw new Error("expected a failure");
+        },
+        (caught: unknown) => caught,
+      );
+    expect(error).toBeInstanceOf(Error);
+    if (!(error instanceof Error)) throw new Error("expected Error");
+    expect(error.message).toBe("network down [redacted]");
+    expect(error.cause).toBe(cause);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("runner retries fetch failures and timeouts from the xAI client", async () => {
+  const original = globalThis.fetch;
+  const task = firstTask();
+  const failures = [
+    new TypeError("fetch failed"),
+    new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+  ];
+  try {
+    for (const failure of failures) {
+      let calls = 0;
+      const waits: number[] = [];
+      globalThis.fetch = async () => {
+        calls += 1;
+        throw failure;
+      };
+      const records = await runEval({
+        tasks: [task],
+        skills: skillMap([task]),
+        client: createXaiClient("secret-key"),
+        model: "grok-4.7",
+        trials: 1,
+        concurrency: 1,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+        random: () => 0,
+      });
+      expect(calls).toBe(8);
+      expect(waits).toEqual([500, 1_000, 2_000, 500, 1_000, 2_000]);
+      expect(records.map((record) => record.attempts)).toEqual([4, 4]);
+      expect(records.map((record) => record.error)).toEqual([failure.message, failure.message]);
+      expect(records.every((record) => !record.passed)).toBe(true);
+      expect(JSON.stringify(records)).not.toContain("secret-key");
+    }
   } finally {
     globalThis.fetch = original;
   }

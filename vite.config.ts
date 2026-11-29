@@ -8,7 +8,13 @@ export default defineConfig({
     },
   },
   fmt: {
-    // Vendored byte-for-byte from emilkowalski/skills. Do not reformat.
-    ignorePatterns: ["skills/**/SKILL.md", "skills/**/RECIPES.md"],
+    ignorePatterns: [
+      // Vendored byte-for-byte from emilkowalski/skills. Do not reformat.
+      "skills/**/SKILL.md",
+      "skills/**/RECIPES.md",
+      // Generated reports. Column width follows the run, so oxfmt would rewrite the tables.
+      "results/**",
+      "reports/**",
+    ],
   },
 });

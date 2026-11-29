@@ -195,6 +195,61 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const NUMBER_CONST = /\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*(\d+\.\d+|\d+|\.\d+)(?:\s*as\s+const\b)?/g;
+
+function closesInitializer(code: string, index: number): boolean {
+  const rest = code.slice(index).trimStart();
+  if (rest === "") return true;
+  const ch = rest[0];
+  return (
+    ch === ";" ||
+    ch === "," ||
+    ch === "}" ||
+    ch === ")" ||
+    ch === "\n" ||
+    ch === "\r" ||
+    rest.startsWith("//") ||
+    rest.startsWith("/*")
+  );
+}
+
+/** `const NAME = <number>`, optionally `as const`. A second binding drops the name. */
+function numberBindings(code: string, hidden: Array<[number, number]>): Map<string, string> {
+  const found = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  for (const match of code.matchAll(NUMBER_CONST)) {
+    const name = match[1];
+    const literal = match[2];
+    const start = match.index ?? 0;
+    if (!name || literal === undefined) continue;
+    if (!closesInitializer(code, start + match[0].length)) continue;
+    const nameAt = start + match[0].search(new RegExp(`\\b${escapeRegExp(name)}\\b`));
+    if (covers(hidden, nameAt)) continue;
+    if (found.has(name) || ambiguous.has(name)) {
+      found.delete(name);
+      ambiguous.add(name);
+      continue;
+    }
+    found.set(name, literal);
+  }
+  return found;
+}
+
+/**
+ * Inline `const NAME = <number>` at `${NAME}` in a template.
+ * The binding has to be that literal, optionally `as const`. A second binding,
+ * an alias, or any other expression stays unresolved.
+ */
+function codeForDurations(code: string): string {
+  const hidden = hiddenRanges(code);
+  const bindings = numberBindings(code, hidden);
+  if (bindings.size === 0) return code;
+  return code.replace(/\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g, (full, name: string, offset: number) => {
+    if (covers(hidden, offset)) return full;
+    return bindings.get(name) ?? full;
+  });
+}
+
 /**
  * Inline `const NAME = [n, n, n, n]` or a cubic-bezier string at `ease: NAME`.
  * The binding has to be that literal, optionally `as const`. Aliases and other
@@ -294,11 +349,12 @@ function layoutProp(code: string): string | undefined {
 
 /** Numbers under 10 given to `duration` are seconds (Motion). `ms` / `s` keep their unit. */
 function durationsMs(code: string): number[] {
+  const resolved = codeForDurations(code);
   const found: number[] = [];
-  for (const match of code.matchAll(/(\d*\.?\d+)\s*ms\b/gi)) found.push(Number(match[1]));
-  for (const match of code.matchAll(/(\d*\.?\d+)\s*(?<!m)s\b/gi))
+  for (const match of resolved.matchAll(/(\d*\.?\d+)\s*ms\b/gi)) found.push(Number(match[1]));
+  for (const match of resolved.matchAll(/(\d*\.?\d+)\s*(?<!m)s\b/gi))
     found.push(Number(match[1]) * 1000);
-  for (const match of code.matchAll(/\bduration\s*[:=]\s*(\d*\.?\d+)\b/gi)) {
+  for (const match of resolved.matchAll(/\bduration\s*[:=]\s*(\d*\.?\d+)\b/gi)) {
     const value = Number(match[1]);
     found.push(value < 10 ? value * 1000 : value);
   }

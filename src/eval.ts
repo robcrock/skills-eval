@@ -72,7 +72,7 @@ async function main(): Promise<void> {
     },
   });
 
-  const markdown = renderReport(summarize(records), { model, trials });
+  const markdown = renderReport(summarize(records), { model, trials, concurrency });
   const dir = join(root, "results");
   mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replaceAll(":", "-");
