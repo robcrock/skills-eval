@@ -133,6 +133,72 @@ test("replacing that const with an ease-in curve fails", () => {
   ).toEqual([false, false]);
 });
 
+test("grok-4.7 modal baselines pass max-duration once an interpolated const resolves", () => {
+  for (const name of ["modal-baseline-exit-ms-180.txt", "modal-baseline-exit-ms-220.txt"]) {
+    const failed = gradeOutput(modalGraders, fixture(name), 500)
+      .filter((result) => !result.pass)
+      .map((result) => result.name);
+    expect(failed).toEqual([]);
+  }
+});
+
+test("a duration const resolves only as a template interpolation", () => {
+  expect(
+    grade("max-duration", "const EXIT_MS = 180;\n`opacity ${EXIT_MS}ms ease`", 500),
+  ).toMatchObject({ pass: true, reason: "within 500ms" });
+  expect(
+    grade("max-duration", "const EXIT_MS = 180 as const;\n`opacity ${ EXIT_MS }ms ease`", 500).pass,
+  ).toBe(true);
+  expect(
+    grade("max-duration", "const EXIT_S = 0.2;\n`opacity ${EXIT_S}s ease`", 250),
+  ).toMatchObject({ pass: true, reason: "within 250ms" });
+  expect(
+    grade("max-duration", "const EXIT_MS = 800;\n`opacity ${EXIT_MS}ms ease`", 500),
+  ).toMatchObject({ pass: false, reason: "800ms exceeds 500ms" });
+  expect(
+    grade("max-duration", "const EXIT_MS = 180;\nsetTimeout(close, EXIT_MS);", 500).reason,
+  ).toBe("no duration found");
+  expect(
+    grade("max-duration", "const EXIT_MS = 180 + 20;\n`opacity ${EXIT_MS}ms ease`", 500).reason,
+  ).toBe("no duration found");
+  expect(
+    grade("max-duration", "const EXIT_MS = 180.;\n`opacity ${EXIT_MS}ms ease`", 500).reason,
+  ).toBe("no duration found");
+  expect(
+    grade(
+      "max-duration",
+      "const BASE = 180;\nconst EXIT_MS = BASE;\n`opacity ${EXIT_MS}ms ease`",
+      500,
+    ).reason,
+  ).toBe("no duration found");
+  expect(
+    grade(
+      "max-duration",
+      "const EXIT_MS = 180;\nconst EXIT_MS = 200;\n`opacity ${EXIT_MS}ms ease`",
+      500,
+    ).reason,
+  ).toBe("no duration found");
+  expect(grade("max-duration", "let EXIT_MS = 180;\n`opacity ${EXIT_MS}ms ease`", 500).reason).toBe(
+    "no duration found",
+  );
+  expect(
+    grade("max-duration", "const EXIT_MS = 180;\n`opacity ${EXIT_MS + 0}ms ease`", 500).reason,
+  ).toBe("no duration found");
+  expect(
+    grade("max-duration", "// const EXIT_MS = 180\n`opacity ${EXIT_MS}ms ease`", 500).reason,
+  ).toBe("no duration found");
+  expect(
+    grade(
+      "max-duration",
+      'const EXIT_MS = 180;\nconst note = "`${EXIT_MS}ms`";\n.a { transition: opacity ease; }',
+      500,
+    ).reason,
+  ).toBe("no duration found");
+  expect(
+    grade("max-duration", "const EXIT_MS = 180;\n// `opacity ${EXIT_MS}ms ease`", 500).reason,
+  ).toBe("no duration found");
+});
+
 test("a const curve resolves only as a direct ease value", () => {
   expect(
     grade("enter-ease-out", 'const EASE = "cubic-bezier(0.23, 1, 0.32, 1)"; ease: EASE').pass,

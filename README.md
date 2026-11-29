@@ -2,7 +2,7 @@
 
 Evaluate an agent skill by running each task through the xAI API twice: once with no skill (baseline) and once with the skill files as the system prompt. Everything else stays the same. Deterministic graders score the code blocks in the reply. The report shows the pass rate for each condition and the delta.
 
-A trial passes only when every grader on that task passes. Raw JSONL is written under `results/` and is gitignored. Each row is one trial and includes `finishReason`, `usage` (`promptTokens`, `completionTokens`, `totalTokens`), `latencyMs`, `attempts`, and `error`. `usage` is null when the response has no token counts. If the model call throws, `error` is the message, that trial does not pass, and the run continues. The markdown report has the pass rates, a per-grader breakdown, and counts of trials that returned no code or threw.
+A trial passes only when every grader on that task passes. Raw JSONL is written under `results/` and is gitignored. Each row is one trial and includes `finishReason`, `usage` (`promptTokens`, `completionTokens`, `totalTokens`), `latencyMs`, `attempts`, and `error`. `usage` is null when the response has no token counts. If the model call throws, `error` is the message, that trial does not pass, and the run continues. The markdown report header records the model, trials per condition, concurrency, total attempts, and retries. The body has the pass rates, a per-grader breakdown, and counts of trials that returned no code or threw. A grader row counts every trial, so its denominator matches the pass rate. An errored trial counts as a fail for each grader. The last table lists the trials that returned no code or threw.
 
 ## Run
 
@@ -23,9 +23,9 @@ vp run eval --skill animate
 
 Baseline and with-skill trials alternate in the queue, so a rate limit mid-run hits both conditions. JSONL rows and the markdown report stay in skill, task, condition, trial order. Stderr prints `12/18 done` as each trial finishes, and never prints the API key.
 
-A 429 or 5xx response is retried with exponential backoff and jitter, at most 4 attempts. The ceiling starts at 1s, doubles, and stops at 30s; the wait is between half of that and the ceiling. A `Retry-After` header replaces that wait. Any other 4xx is not retried. `attempts` is how many calls that trial made. A trial that still errors is recorded, and the run continues.
+A 429 or 5xx response, a network error, or a timeout is retried with exponential backoff and jitter, at most 4 attempts. The ceiling starts at 1s, doubles, and stops at 30s; the wait is between half of that and the ceiling. A `Retry-After` header replaces that wait. Any other failure, including any other 4xx, stops the retry. `attempts` is how many calls that trial made. A trial that still errors is recorded, and the run continues. Retries in the report are attempts past the first.
 
-Re-grade a saved JSONL with the current graders, without calling the API:
+Re-grade a saved JSONL with the current graders, without calling the API. A regrade header includes attempts and retries from the saved rows. Concurrency is recorded only on a live run:
 
 ```bash
 vp run regrade results/<stamp>.jsonl
@@ -42,7 +42,7 @@ vp test
 
 - `skills/<name>/SKILL.md` — skill under test. The with-skill condition sends this file as the system message, then appends same-directory markdown it names. For animate that is `RECIPES.md`, under a `# File: RECIPES.md` header. `NOTICE.md` is not sent.
 - `tasks/<skill>/<task>.yaml` — `prompt`, `graders`, and any grader settings.
-- `results/` — `<timestamp>.jsonl` (raw, gitignored) and `<timestamp>.md`.
+- `results/` — `<timestamp>.jsonl` (raw, gitignored) and `<timestamp>.md`. The formatter ignores this directory.
 
 ## Add a skill
 
@@ -67,7 +67,7 @@ Graders in this repo, taken from the vendored `animate` skill:
 
 - `no-ease-in` — never `ease-in` on UI. `ease-in-out` is allowed. An ease-in `cubic-bezier` fails too.
 - `enter-ease-out` — enter and exit use `ease-out` or an ease-out cubic-bezier (control points on or above the diagonal). The skill's curve is `cubic-bezier(0.23, 1, 0.32, 1)`. A same-file `const` initialized to a four-number array or a cubic-bezier string counts when the code uses `ease: NAME`. A second binding of that name, an alias, or any other expression does not.
-- `max-duration` — every duration is `<= maxDurationMs`. Dropdowns use 250ms and modals 500ms, from the skill's duration table. Toasts are a documented exception with no numeric cap, so they do not use this grader. A bare `duration` below 10 is read as seconds (Motion).
+- `max-duration` — every duration is `<= maxDurationMs`. Dropdowns use 250ms and modals 500ms, from the skill's duration table. Toasts are a documented exception with no numeric cap, so they do not use this grader. A bare `duration` below 10 is read as seconds (Motion). A same-file `const` initialized to a number counts when a template interpolates that name, as in `` `${EXIT_MS}ms` ``. A second binding of that name, an alias, or any other expression does not.
 - `no-layout-animation` — animated `width`, `height`, `margin`, `padding`, `top`, or `left` fails. Those are the properties the skill names. `right` and `bottom` fail too, for the same layout cost as `top` and `left`. Static layout CSS is ignored. `transition: all` fails. The check does not require the animation to be transform or opacity; it only rejects layout properties and `transition: all`.
 - `no-transition-all` — no `transition: all` or `transition-property: all`.
 - `no-scale-from-zero` — no `scale(0)` or `scale: 0`. `scale(0.95)` passes.

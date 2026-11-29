@@ -78,7 +78,7 @@ export function createXaiClient(apiKey: string): ChatClient {
       } catch (error) {
         if (error instanceof ApiError) throw error;
         const message = error instanceof Error ? error.message : String(error);
-        throw new Error(redact(message, apiKey));
+        throw new Error(redact(message, apiKey), { cause: error });
       }
     },
   };

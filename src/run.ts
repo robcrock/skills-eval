@@ -170,7 +170,11 @@ async function runTrial(
       }
       return trialRecord(job, {
         passed: false,
-        graders: [],
+        graders: job.task.graders.map((name) => ({
+          name,
+          pass: false,
+          reason: "request failed",
+        })),
         output: "",
         finishReason: null,
         usage: null,
@@ -204,13 +208,37 @@ function trialRecord(
   };
 }
 
-function isRetryable(error: unknown): error is ApiError {
-  if (!(error instanceof ApiError)) return false;
-  return error.status === 429 || (error.status >= 500 && error.status <= 599);
+function isRetryable(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    return error.status === 429 || (error.status >= 500 && error.status <= 599);
+  }
+  return isTransportFailure(error);
 }
 
-function retryDelayMs(attempt: number, error: ApiError, random: () => number): number {
-  if (error.retryAfterMs !== null) return error.retryAfterMs;
+// Node fetch rejects a network failure as TypeError("fetch failed") and
+// AbortSignal.timeout as a TimeoutError. The client wraps either and keeps
+// the original error as cause.
+function isTransportFailure(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (typeof current === "object" && current !== null && !seen.has(current)) {
+    seen.add(current);
+    if (isTimeout(current) || isFetchFailure(current)) return true;
+    current = "cause" in current ? current.cause : undefined;
+  }
+  return false;
+}
+
+function isTimeout(error: object): boolean {
+  return "name" in error && error.name === "TimeoutError";
+}
+
+function isFetchFailure(error: object): boolean {
+  return error instanceof TypeError && error.message === "fetch failed";
+}
+
+function retryDelayMs(attempt: number, error: unknown, random: () => number): number {
+  if (error instanceof ApiError && error.retryAfterMs !== null) return error.retryAfterMs;
   const exponential = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (attempt - 1));
   const half = exponential / 2;
   return Math.round(half + random() * half);

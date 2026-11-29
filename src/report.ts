@@ -32,14 +32,18 @@ export type Summary = {
   rows: ReportRow[];
   graders: GraderRow[];
   unscored: UnscoredRow[];
+  attempts: number;
+  retries: number;
 };
 
 export function summarize(records: TrialRecord[]): Summary {
   const rows = new Map<string, ReportRow>();
   const graders = new Map<string, GraderRow>();
   const unscored = new Map<string, UnscoredRow>();
+  let attempts = 0;
 
   for (const record of records) {
+    attempts += record.attempts;
     const key = `${record.skill}/${record.task}`;
     const row = rows.get(key) ?? {
       skill: record.skill,
@@ -99,6 +103,8 @@ export function summarize(records: TrialRecord[]): Summary {
     rows: [...rows.values()],
     graders: [...graders.values()],
     unscored: [...unscored.values()],
+    attempts,
+    retries: attempts - records.length,
   };
 }
 
@@ -110,11 +116,21 @@ function cell(passed: number, total: number): string {
   return `${passed}/${total} (${percent(passed, total)}%)`;
 }
 
-export function renderReport(summary: Summary, meta: { model: string; trials: number }): string {
+export function renderReport(
+  summary: Summary,
+  meta: { model: string; trials: number; concurrency?: number },
+): string {
+  const header = [
+    `Model: \`${meta.model}\``,
+    `Trials per condition: ${meta.trials}`,
+    ...(meta.concurrency === undefined ? [] : [`Concurrency: ${meta.concurrency}`]),
+    `Attempts: ${summary.attempts}`,
+    `Retries: ${summary.retries}`,
+  ];
   const lines = [
     "# Eval report",
     "",
-    `Model: \`${meta.model}\` · Trials per condition: ${meta.trials}`,
+    header.join(" · "),
     "",
     "| Skill | Task | Baseline pass rate | With-skill pass rate | Delta |",
     "| --- | --- | --- | --- | --- |",

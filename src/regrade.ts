@@ -36,7 +36,7 @@ for (const [index, line] of readFileSync(file, "utf8").split("\n").entries()) {
   let graders: Grade[];
   let passed: boolean;
   if (error) {
-    graders = [];
+    graders = task.graders.map((name) => ({ name, pass: false, reason: "request failed" }));
     passed = false;
   } else {
     graders = gradeOutput(task.graders, raw.output, task.maxDurationMs);
