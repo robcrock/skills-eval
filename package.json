@@ -1,0 +1,26 @@
+{
+  "name": "skills-eval",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "eval": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/eval.ts",
+    "test": "vp test",
+    "check": "vp check"
+  },
+  "dependencies": {
+    "yaml": "^2.8.1",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2",
+    "vite-plus": "catalog:"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "10.33.4",
+      "onFail": "download"
+    }
+  }
+}

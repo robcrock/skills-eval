@@ -1,0 +1,13 @@
+# Dropdowns and selects: 150–250ms (animate skill duration table).
+prompt: |
+  Write a React dropdown menu that opens from a button. Animate the menu opening.
+  Use CSS or Motion. Put the implementation in one fenced code block.
+graders:
+  - no-ease-in
+  - enter-ease-out
+  - no-transition-all
+  - transform-opacity-only
+  - no-scale-from-zero
+  - reduced-motion
+  - max-duration
+maxDurationMs: 250
