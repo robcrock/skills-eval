@@ -1,2 +1,71 @@
 # skills-eval
-Evaluate agent skills (SKILL.md) with and without the skill on the xAI API
+
+Evaluate an agent skill by running each task through the xAI API twice: once with no skill (baseline) and once with `SKILL.md` as the system prompt. Everything else stays the same. Deterministic graders score the code blocks in the reply. The report shows the pass rate for each condition and the delta.
+
+A trial passes only when every grader on that task passes. Raw JSONL is written under `results/` and is gitignored. The markdown report next to it is meant to be committed after a real run.
+
+## Run
+
+```bash
+vp install
+cp .env.example .env   # set XAI_API_KEY
+vpr eval               # or: vp run eval
+```
+
+The runner exits immediately if `XAI_API_KEY` is missing. It never prints the key.
+
+```bash
+vp run eval --trials 3 --model grok-4.7
+vp run eval --skill animate
+```
+
+`--trials` defaults to 3. `--model` defaults to `grok-4.7`, or `XAI_MODEL` when that is set. `--skill` limits the run to one skill directory; omit it to run every task under `tasks/`.
+
+Checks and tests:
+
+```bash
+vp check
+vp test
+```
+
+## Layout
+
+- `skills/<name>/SKILL.md` — skill under test. The with-skill condition sends this file as the system message.
+- `tasks/<skill>/<task>.yaml` — `prompt`, `graders`, and any grader settings.
+- `results/` — `<timestamp>.jsonl` (raw, gitignored) and `<timestamp>.md`.
+
+## Add a skill
+
+1. Add `skills/<name>/SKILL.md`. If you vendor someone else's skill, keep the file unchanged and record the commit SHA, blob, and license in `skills/<name>/NOTICE.md`.
+2. Add tasks under `tasks/<name>/`.
+
+## Add a task
+
+Create `tasks/<skill>/<task>.yaml`:
+
+```yaml
+prompt: |
+  What the model should build. Ask for CSS or React in one fenced code block.
+  Do not paste the skill's rules into the prompt.
+graders:
+  - no-ease-in
+  - enter-ease-out
+maxDurationMs: 250 # only when max-duration is listed
+```
+
+Graders in this repo, taken from the vendored `animate` skill:
+
+- `no-ease-in` — never `ease-in` on UI. `ease-in-out` is allowed. An ease-in `cubic-bezier` fails too.
+- `enter-ease-out` — enter and exit use `ease-out` or an ease-out cubic-bezier (control points on or above the diagonal). The skill's curve is `cubic-bezier(0.23, 1, 0.32, 1)`.
+- `max-duration` — every duration is `<= maxDurationMs`. Dropdowns use 250ms and modals 500ms, from the skill's duration table. Toasts are a documented exception with no numeric cap, so they do not use this grader. A bare `duration` below 10 is read as seconds (Motion).
+- `transform-opacity-only` — animated `width`, `height`, `margin`, `padding`, `top`, or `left` fails. Those are the properties the skill names. `right` and `bottom` fail too, for the same layout cost as `top` and `left`. Static layout CSS is ignored. `transition: all` fails.
+- `no-transition-all` — no `transition: all` or `transition-property: all`.
+- `no-scale-from-zero` — no `scale(0)` or `scale: 0`. `scale(0.95)` passes.
+- `reduced-motion` — `prefers-reduced-motion` or `useReducedMotion` is present.
+- `no-keyframes` — no `@keyframes`. Used on the toast task: the skill says transitions, not keyframes, for something that can fire twice in a second.
+
+An LLM judge is not in this slice. Graders only see fenced code. A reply with no code block fails every grader.
+
+## Vendored skill
+
+`skills/animate/SKILL.md` is Emil Kowalski's `animate` skill from [emilkowalski/skills](https://github.com/emilkowalski/skills) at commit [`0f2e23b32bb1265e84cff8d3e75785fec953fb1b`](https://github.com/emilkowalski/skills/commit/0f2e23b32bb1265e84cff8d3e75785fec953fb1b). That repository is MIT licensed, which allows redistribution, so the file is vendored unchanged. The with-skill condition sends this file only. Attribution, the blob SHA, and the MIT text are in `skills/animate/NOTICE.md`.

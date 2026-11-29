@@ -1,0 +1,13 @@
+# Modals and drawers: 200–500ms. Documented exception to the 300ms UI cap.
+prompt: |
+  Write a React confirmation dialog. It opens over the page and closes when dismissed.
+  Animate the enter and the exit. Use CSS or Motion. Put the implementation in one fenced code block.
+graders:
+  - no-ease-in
+  - enter-ease-out
+  - no-transition-all
+  - transform-opacity-only
+  - no-scale-from-zero
+  - reduced-motion
+  - max-duration
+maxDurationMs: 500

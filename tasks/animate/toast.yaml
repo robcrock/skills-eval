@@ -1,0 +1,13 @@
+# Toasts are a documented exception to the 300ms cap, with no numeric ceiling in the skill.
+# Keyframes are disallowed: toasts can fire twice in a second, so use transitions.
+prompt: |
+  Write a React toast that enters when a message is shown and leaves when it is dismissed.
+  It can be triggered several times in a row. Use CSS or Motion. Put the implementation in one fenced code block.
+graders:
+  - no-ease-in
+  - enter-ease-out
+  - no-transition-all
+  - transform-opacity-only
+  - no-scale-from-zero
+  - reduced-motion
+  - no-keyframes
