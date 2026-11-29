@@ -9,6 +9,6 @@ export default defineConfig({
   },
   fmt: {
     // Vendored byte-for-byte from emilkowalski/skills. Do not reformat.
-    ignorePatterns: ["skills/**/SKILL.md"],
+    ignorePatterns: ["skills/**/SKILL.md", "skills/**/RECIPES.md"],
   },
 });

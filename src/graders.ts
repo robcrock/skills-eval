@@ -19,6 +19,9 @@ function curveKind(x1: number, y1: number, x2: number, y2: number): "in" | "out"
 const CURVE =
   /cubic-bezier\(\s*(-?\d*\.?\d+)\s*,\s*(-?\d*\.?\d+)\s*,\s*(-?\d*\.?\d+)\s*,\s*(-?\d*\.?\d+)\s*\)|ease\s*:\s*\[\s*(-?\d*\.?\d+)\s*,\s*(-?\d*\.?\d+)\s*,\s*(-?\d*\.?\d+)\s*,\s*(-?\d*\.?\d+)\s*\]/g;
 
+const CURVE_CONST =
+  /\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*(\[\s*-?\d*\.?\d+\s*,\s*-?\d*\.?\d+\s*,\s*-?\d*\.?\d+\s*,\s*-?\d*\.?\d+\s*,?\s*\]|(["'])cubic-bezier\(\s*-?\d*\.?\d+\s*,\s*-?\d*\.?\d+\s*,\s*-?\d*\.?\d+\s*,\s*-?\d*\.?\d+\s*\)\3)(?:\s*as\s+const\b)?/g;
+
 function curveKinds(code: string): Array<"in" | "out" | "other"> {
   const kinds: Array<"in" | "out" | "other"> = [];
   for (const match of code.matchAll(CURVE)) {
@@ -34,12 +37,188 @@ function curveKinds(code: string): Array<"in" | "out" | "other"> {
 }
 
 function hasEaseOut(code: string): boolean {
-  return /\bease-out\b|\beaseOut\b/.test(code) || curveKinds(code).includes("out");
+  const resolved = codeForEasing(code);
+  return /\bease-out\b|\beaseOut\b/.test(resolved) || curveKinds(resolved).includes("out");
 }
 
 function hasEaseIn(code: string): boolean {
+  const resolved = codeForEasing(code);
   return (
-    /ease-in(?!-out)\b|(?<![A-Za-z])easeIn(?!Out)\b/.test(code) || curveKinds(code).includes("in")
+    /ease-in(?!-out)\b|(?<![A-Za-z])easeIn(?!Out)\b/.test(resolved) ||
+    curveKinds(resolved).includes("in")
+  );
+}
+
+type CurveBinding = { name: string; literal: string; nameAt: number };
+
+/** Comments, quoted strings, and template text. `${}` expressions stay visible. */
+function hiddenRanges(code: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let i = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (ch === "/" && next === "/") {
+      const end = code.indexOf("\n", i);
+      const stop = end === -1 ? code.length : end;
+      ranges.push([i, stop]);
+      i = stop;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = code.indexOf("*/", i + 2);
+      const stop = end === -1 ? code.length : end + 2;
+      ranges.push([i, stop]);
+      i = stop;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      i = skipQuoted(code, i, ranges);
+      continue;
+    }
+    if (ch === "`") {
+      i = skipTemplate(code, i, ranges);
+      continue;
+    }
+    i++;
+  }
+  return ranges;
+}
+
+function skipQuoted(code: string, start: number, ranges: Array<[number, number]>): number {
+  const quote = code[start];
+  let i = start + 1;
+  while (i < code.length) {
+    if (code[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (code[i] === quote) {
+      ranges.push([start, i + 1]);
+      return i + 1;
+    }
+    if (code[i] === "\n") return start + 1;
+    i++;
+  }
+  return start + 1;
+}
+
+function skipTemplate(code: string, start: number, ranges: Array<[number, number]>): number {
+  let i = start + 1;
+  let textStart = start;
+  while (i < code.length) {
+    if (code[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (code[i] === "`") {
+      ranges.push([textStart, i + 1]);
+      return i + 1;
+    }
+    if (code[i] === "$" && code[i + 1] === "{") {
+      ranges.push([textStart, i]);
+      i = skipBraces(code, i + 1, ranges);
+      textStart = i;
+      continue;
+    }
+    i++;
+  }
+  ranges.push([textStart, code.length]);
+  return code.length;
+}
+
+function skipBraces(code: string, open: number, ranges: Array<[number, number]>): number {
+  let depth = 0;
+  let i = open;
+  while (i < code.length) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (ch === "/" && next === "/") {
+      const end = code.indexOf("\n", i);
+      const stop = end === -1 ? code.length : end;
+      ranges.push([i, stop]);
+      i = stop;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = code.indexOf("*/", i + 2);
+      const stop = end === -1 ? code.length : end + 2;
+      ranges.push([i, stop]);
+      i = stop;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      i = skipQuoted(code, i, ranges);
+      continue;
+    }
+    if (ch === "`") {
+      i = skipTemplate(code, i, ranges);
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+    i++;
+  }
+  return code.length;
+}
+
+function covers(ranges: Array<[number, number]>, index: number): boolean {
+  return ranges.some(([start, end]) => index >= start && index < end);
+}
+
+function curveBindings(code: string, hidden: Array<[number, number]>): Map<string, CurveBinding> {
+  const found = new Map<string, CurveBinding>();
+  const ambiguous = new Set<string>();
+  for (const match of code.matchAll(CURVE_CONST)) {
+    const name = match[1];
+    const literal = match[2];
+    const start = match.index ?? 0;
+    if (!name || literal === undefined) continue;
+    const nameAt = start + match[0].search(new RegExp(`\\b${escapeRegExp(name)}\\b`));
+    if (covers(hidden, nameAt)) continue;
+    const end = start + match[0].length;
+    if (/^[\w.[(]/.test(code.slice(end))) continue;
+    if (found.has(name) || ambiguous.has(name)) {
+      found.delete(name);
+      ambiguous.add(name);
+      continue;
+    }
+    found.set(name, { name, literal, nameAt });
+  }
+  return found;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Inline `const NAME = [n, n, n, n]` or a cubic-bezier string at `ease: NAME`.
+ * The binding has to be that literal, optionally `as const`. Aliases and other
+ * expressions stay unresolved. The declaration's name is blanked so `easeOut`
+ * cannot pass on the identifier alone.
+ */
+function codeForEasing(code: string): string {
+  const hidden = hiddenRanges(code);
+  const bindings = curveBindings(code, hidden);
+  if (bindings.size === 0) return code;
+  let resolved = code;
+  for (const binding of bindings.values()) {
+    resolved =
+      resolved.slice(0, binding.nameAt) +
+      "x".repeat(binding.name.length) +
+      resolved.slice(binding.nameAt + binding.name.length);
+  }
+  return resolved.replace(
+    /\bease\s*:\s*([A-Za-z_$][\w$]*)\b/g,
+    (full, name: string, offset: number) => {
+      const binding = bindings.get(name);
+      if (!binding || covers(hidden, offset)) return full;
+      return `ease: ${binding.literal}`;
+    },
   );
 }
 
@@ -148,11 +327,11 @@ export const GRADERS: Record<string, Check> = {
       ? { pass: false, reason: "uses transition: all" }
       : { pass: true, reason: "no transition: all" };
   },
-  "transform-opacity-only"(code) {
+  "no-layout-animation"(code) {
     const hit = layoutProp(code);
     return hit
       ? { pass: false, reason: `animates ${hit}` }
-      : { pass: true, reason: "animates transform/opacity only" };
+      : { pass: true, reason: "no layout animation" };
   },
   "no-scale-from-zero"(code) {
     return SCALE_ZERO.test(code)

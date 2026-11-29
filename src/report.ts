@@ -1,4 +1,5 @@
-import type { TrialRecord } from "./run.ts";
+import { extractCode } from "./extract.ts";
+import type { Condition, TrialRecord } from "./run.ts";
 
 export type ReportRow = {
   skill: string;
@@ -9,8 +10,35 @@ export type ReportRow = {
   withSkillTotal: number;
 };
 
-export function summarize(records: TrialRecord[]): ReportRow[] {
+export type GraderRow = {
+  skill: string;
+  task: string;
+  grader: string;
+  baselinePassed: number;
+  baselineGraded: number;
+  withSkillPassed: number;
+  withSkillGraded: number;
+};
+
+export type UnscoredRow = {
+  skill: string;
+  task: string;
+  condition: Condition;
+  noCode: number;
+  errored: number;
+};
+
+export type Summary = {
+  rows: ReportRow[];
+  graders: GraderRow[];
+  unscored: UnscoredRow[];
+};
+
+export function summarize(records: TrialRecord[]): Summary {
   const rows = new Map<string, ReportRow>();
+  const graders = new Map<string, GraderRow>();
+  const unscored = new Map<string, UnscoredRow>();
+
   for (const record of records) {
     const key = `${record.skill}/${record.task}`;
     const row = rows.get(key) ?? {
@@ -29,8 +57,49 @@ export function summarize(records: TrialRecord[]): ReportRow[] {
       if (record.passed) row.withSkillPassed += 1;
     }
     rows.set(key, row);
+
+    for (const grader of record.graders) {
+      const graderKey = `${key}/${grader.name}`;
+      const graderRow = graders.get(graderKey) ?? {
+        skill: record.skill,
+        task: record.task,
+        grader: grader.name,
+        baselinePassed: 0,
+        baselineGraded: 0,
+        withSkillPassed: 0,
+        withSkillGraded: 0,
+      };
+      if (record.condition === "baseline") {
+        graderRow.baselineGraded += 1;
+        if (grader.pass) graderRow.baselinePassed += 1;
+      } else {
+        graderRow.withSkillGraded += 1;
+        if (grader.pass) graderRow.withSkillPassed += 1;
+      }
+      graders.set(graderKey, graderRow);
+    }
+
+    const errored = Boolean(record.error);
+    const noCode = !errored && extractCode(record.output).trim() === "";
+    if (!errored && !noCode) continue;
+    const unscoredKey = `${key}/${record.condition}`;
+    const unscoredRow = unscored.get(unscoredKey) ?? {
+      skill: record.skill,
+      task: record.task,
+      condition: record.condition,
+      noCode: 0,
+      errored: 0,
+    };
+    if (noCode) unscoredRow.noCode += 1;
+    if (errored) unscoredRow.errored += 1;
+    unscored.set(unscoredKey, unscoredRow);
   }
-  return [...rows.values()];
+
+  return {
+    rows: [...rows.values()],
+    graders: [...graders.values()],
+    unscored: [...unscored.values()],
+  };
 }
 
 function percent(passed: number, total: number): number {
@@ -41,7 +110,7 @@ function cell(passed: number, total: number): string {
   return `${passed}/${total} (${percent(passed, total)}%)`;
 }
 
-export function renderReport(rows: ReportRow[], meta: { model: string; trials: number }): string {
+export function renderReport(summary: Summary, meta: { model: string; trials: number }): string {
   const lines = [
     "# Eval report",
     "",
@@ -50,7 +119,7 @@ export function renderReport(rows: ReportRow[], meta: { model: string; trials: n
     "| Skill | Task | Baseline pass rate | With-skill pass rate | Delta |",
     "| --- | --- | --- | --- | --- |",
   ];
-  for (const row of rows) {
+  for (const row of summary.rows) {
     const delta =
       percent(row.withSkillPassed, row.withSkillTotal) -
       percent(row.baselinePassed, row.baselineTotal);
@@ -59,6 +128,37 @@ export function renderReport(rows: ReportRow[], meta: { model: string; trials: n
       `| ${row.skill} | ${row.task} | ${cell(row.baselinePassed, row.baselineTotal)} | ${cell(row.withSkillPassed, row.withSkillTotal)} | ${sign}${delta}% |`,
     );
   }
+
+  lines.push("", "## Graders", "");
+  if (summary.graders.length === 0) {
+    lines.push("No graded trials.");
+  } else {
+    lines.push(
+      "| Skill | Task | Grader | Baseline | With-skill |",
+      "| --- | --- | --- | --- | --- |",
+    );
+    for (const row of summary.graders) {
+      lines.push(
+        `| ${row.skill} | ${row.task} | ${row.grader} | ${row.baselinePassed}/${row.baselineGraded} | ${row.withSkillPassed}/${row.withSkillGraded} |`,
+      );
+    }
+  }
+
+  lines.push("", "## No code or errors", "");
+  if (summary.unscored.length === 0) {
+    lines.push("None.");
+  } else {
+    lines.push(
+      "| Skill | Task | Condition | No code | Errored |",
+      "| --- | --- | --- | --- | --- |",
+    );
+    for (const row of summary.unscored) {
+      lines.push(
+        `| ${row.skill} | ${row.task} | ${row.condition} | ${row.noCode} | ${row.errored} |`,
+      );
+    }
+  }
+
   lines.push("");
   return lines.join("\n");
 }

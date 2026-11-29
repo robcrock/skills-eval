@@ -1,8 +1,8 @@
 # skills-eval
 
-Evaluate an agent skill by running each task through the xAI API twice: once with no skill (baseline) and once with `SKILL.md` as the system prompt. Everything else stays the same. Deterministic graders score the code blocks in the reply. The report shows the pass rate for each condition and the delta.
+Evaluate an agent skill by running each task through the xAI API twice: once with no skill (baseline) and once with the skill files as the system prompt. Everything else stays the same. Deterministic graders score the code blocks in the reply. The report shows the pass rate for each condition and the delta.
 
-A trial passes only when every grader on that task passes. Raw JSONL is written under `results/` and is gitignored. The markdown report next to it is meant to be committed after a real run.
+A trial passes only when every grader on that task passes. Raw JSONL is written under `results/` and is gitignored. Each row is one trial and includes `finishReason`, `usage` (`promptTokens`, `completionTokens`, `totalTokens`), `latencyMs`, and `error`. `usage` is null when the response has no token counts. If the model call throws, `error` is the message, that trial does not pass, and the run continues. The markdown report has the pass rates, a per-grader breakdown, and counts of trials that returned no code or threw.
 
 ## Run
 
@@ -21,6 +21,12 @@ vp run eval --skill animate
 
 `--trials` defaults to 3. `--model` defaults to `grok-4.7`, or `XAI_MODEL` when that is set. `--skill` limits the run to one skill directory; omit it to run every task under `tasks/`.
 
+Re-grade a saved JSONL with the current graders, without calling the API:
+
+```bash
+vp run regrade results/<stamp>.jsonl
+```
+
 Checks and tests:
 
 ```bash
@@ -30,7 +36,7 @@ vp test
 
 ## Layout
 
-- `skills/<name>/SKILL.md` — skill under test. The with-skill condition sends this file as the system message.
+- `skills/<name>/SKILL.md` — skill under test. The with-skill condition sends this file as the system message, then appends same-directory markdown it names. For animate that is `RECIPES.md`, under a `# File: RECIPES.md` header. `NOTICE.md` is not sent.
 - `tasks/<skill>/<task>.yaml` — `prompt`, `graders`, and any grader settings.
 - `results/` — `<timestamp>.jsonl` (raw, gitignored) and `<timestamp>.md`.
 
@@ -56,9 +62,9 @@ maxDurationMs: 250 # only when max-duration is listed
 Graders in this repo, taken from the vendored `animate` skill:
 
 - `no-ease-in` — never `ease-in` on UI. `ease-in-out` is allowed. An ease-in `cubic-bezier` fails too.
-- `enter-ease-out` — enter and exit use `ease-out` or an ease-out cubic-bezier (control points on or above the diagonal). The skill's curve is `cubic-bezier(0.23, 1, 0.32, 1)`.
+- `enter-ease-out` — enter and exit use `ease-out` or an ease-out cubic-bezier (control points on or above the diagonal). The skill's curve is `cubic-bezier(0.23, 1, 0.32, 1)`. A same-file `const` initialized to a four-number array or a cubic-bezier string counts when the code uses `ease: NAME`. A second binding of that name, an alias, or any other expression does not.
 - `max-duration` — every duration is `<= maxDurationMs`. Dropdowns use 250ms and modals 500ms, from the skill's duration table. Toasts are a documented exception with no numeric cap, so they do not use this grader. A bare `duration` below 10 is read as seconds (Motion).
-- `transform-opacity-only` — animated `width`, `height`, `margin`, `padding`, `top`, or `left` fails. Those are the properties the skill names. `right` and `bottom` fail too, for the same layout cost as `top` and `left`. Static layout CSS is ignored. `transition: all` fails.
+- `no-layout-animation` — animated `width`, `height`, `margin`, `padding`, `top`, or `left` fails. Those are the properties the skill names. `right` and `bottom` fail too, for the same layout cost as `top` and `left`. Static layout CSS is ignored. `transition: all` fails. The check does not require the animation to be transform or opacity; it only rejects layout properties and `transition: all`.
 - `no-transition-all` — no `transition: all` or `transition-property: all`.
 - `no-scale-from-zero` — no `scale(0)` or `scale: 0`. `scale(0.95)` passes.
 - `reduced-motion` — `prefers-reduced-motion` or `useReducedMotion` is present.
@@ -68,4 +74,6 @@ An LLM judge is not in this slice. Graders only see fenced code. A reply with no
 
 ## Vendored skill
 
-`skills/animate/SKILL.md` is Emil Kowalski's `animate` skill from [emilkowalski/skills](https://github.com/emilkowalski/skills) at commit [`0f2e23b32bb1265e84cff8d3e75785fec953fb1b`](https://github.com/emilkowalski/skills/commit/0f2e23b32bb1265e84cff8d3e75785fec953fb1b). That repository is MIT licensed, which allows redistribution, so the file is vendored unchanged. The with-skill condition sends this file only. Attribution, the blob SHA, and the MIT text are in `skills/animate/NOTICE.md`.
+`skills/animate/SKILL.md` and `skills/animate/RECIPES.md` are Emil Kowalski's `animate` skill from [emilkowalski/skills](https://github.com/emilkowalski/skills) at commit [`0f2e23b32bb1265e84cff8d3e75785fec953fb1b`](https://github.com/emilkowalski/skills/commit/0f2e23b32bb1265e84cff8d3e75785fec953fb1b). That repository is MIT licensed, which allows redistribution, so both files are vendored unchanged. `SKILL.md` tells the model to load `RECIPES.md` for a modal, dropdown, or toast. The with-skill system message is `SKILL.md` followed by `RECIPES.md` under a `# File: RECIPES.md` header, which is the file an agent would read from the skill directory. Attribution, the blob SHAs, and the MIT text are in `skills/animate/NOTICE.md`.
+
+`SKILL.md` also points at `../pick-ui-library/SKILL.md`. That is a different skill, not a file in this directory, so it is not vendored here.

@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "eval": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/eval.ts",
+    "regrade": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/regrade.ts",
     "test": "vp test",
     "check": "vp check"
   },
