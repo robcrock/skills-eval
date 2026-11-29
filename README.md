@@ -38,11 +38,16 @@ vp check
 vp test
 ```
 
+## Latest results
+
+[`reports/animate-grok-4.7.md`](reports/animate-grok-4.7.md) is a real run: grok-4.7 on 2026-11-29, 3 trials per condition, concurrency 6.
+
 ## Layout
 
 - `skills/<name>/SKILL.md` — skill under test. The with-skill condition sends this file as the system message, then appends same-directory markdown it names. For animate that is `RECIPES.md`, under a `# File: RECIPES.md` header. `NOTICE.md` is not sent.
 - `tasks/<skill>/<task>.yaml` — `prompt`, `graders`, and any grader settings.
 - `results/` — `<timestamp>.jsonl` (raw, gitignored) and `<timestamp>.md`. The formatter ignores this directory.
+- `reports/` — committed eval reports. The formatter ignores this directory.
 
 ## Add a skill
 

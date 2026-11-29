@@ -14,6 +14,7 @@ export default defineConfig({
       "skills/**/RECIPES.md",
       // Generated reports. Column width follows the run, so oxfmt would rewrite the tables.
       "results/**",
+      "reports/**",
     ],
   },
 });
