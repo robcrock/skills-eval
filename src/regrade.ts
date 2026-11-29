@@ -29,6 +29,10 @@ for (const [index, line] of readFileSync(file, "utf8").split("\n").entries()) {
   if (!task) throw new Error(`${file}:${index + 1} has no task ${raw.skill}/${raw.task}`);
 
   const error = typeof raw.error === "string" && raw.error ? raw.error : null;
+  const attempts =
+    typeof raw.attempts === "number" && Number.isInteger(raw.attempts) && raw.attempts >= 1
+      ? raw.attempts
+      : 1;
   let graders: Grade[];
   let passed: boolean;
   if (error) {
@@ -56,6 +60,7 @@ for (const [index, line] of readFileSync(file, "utf8").split("\n").entries()) {
     finishReason: null,
     usage: null,
     latencyMs: null,
+    attempts,
     error,
   });
 }
@@ -71,6 +76,7 @@ type Raw = {
   passed?: boolean;
   output: string;
   error?: unknown;
+  attempts?: unknown;
 };
 
 function isRaw(value: unknown): value is Raw {

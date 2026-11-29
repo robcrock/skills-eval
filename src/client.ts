@@ -16,6 +16,18 @@ export type ChatClient = {
   complete(input: { model: string; messages: Message[] }): Promise<Completion>;
 };
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly retryAfterMs: number | null;
+
+  constructor(status: number, detail: string, retryAfterMs: number | null) {
+    super(`xAI API request failed (${status}): ${detail}`);
+    this.name = "ApiError";
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
 const XAI_URL = "https://api.x.ai/v1/chat/completions";
 
 export function requireApiKey(env: NodeJS.ProcessEnv = process.env): string {
@@ -32,6 +44,15 @@ function redact(text: string, secret: string): string {
   return secret ? text.split(secret).join("[redacted]") : text;
 }
 
+function parseRetryAfter(headers: Headers): number | null {
+  const raw = headers.get("retry-after")?.trim();
+  if (!raw) return null;
+  if (/^\d+(\.\d+)?$/.test(raw)) return Math.round(Number(raw) * 1000);
+  const when = Date.parse(raw);
+  if (Number.isNaN(when)) return null;
+  return Math.max(0, when - Date.now());
+}
+
 export function createXaiClient(apiKey: string): ChatClient {
   return {
     async complete({ model, messages }) {
@@ -46,14 +67,16 @@ export function createXaiClient(apiKey: string): ChatClient {
           signal: AbortSignal.timeout(360_000),
         });
         if (!response.ok) {
-          const detail = (await response.text()).slice(0, 300);
-          throw new Error(`xAI API request failed (${response.status}): ${detail}`);
+          const retryAfterMs = parseRetryAfter(response.headers);
+          const detail = redact((await response.text()).slice(0, 300), apiKey);
+          throw new ApiError(response.status, detail, retryAfterMs);
         }
         const body: unknown = await response.json();
         const completion = readCompletion(body);
         if (!completion) throw new Error("xAI API returned no message content");
         return completion;
       } catch (error) {
+        if (error instanceof ApiError) throw error;
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(redact(message, apiKey));
       }
