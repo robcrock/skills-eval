@@ -1,10 +1,15 @@
 Vendored from https://github.com/emilkowalski/skills
-File: skills/animate/SKILL.md
 Commit: 0f2e23b32bb1265e84cff8d3e75785fec953fb1b
+
+File: skills/animate/SKILL.md
 Blob: 69338805e0ea1c77d6f4c1987d516f46b1657819
 
+File: skills/animate/RECIPES.md
+Blob: 20bc376c15b16541b1e45c94b60b23d73ab59656
+
 The source repository is MIT licensed. The copyright notice and permission
-notice follow, as required for redistribution. SKILL.md is unmodified.
+notice follow, as required for redistribution. SKILL.md and RECIPES.md are
+unmodified.
 
 MIT License
 

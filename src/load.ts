@@ -54,10 +54,29 @@ export function loadTasks(root: string, skillFilter?: string): LoadedTask[] {
   return tasks;
 }
 
+function referencedMarkdown(skillText: string, dir: string): string[] {
+  const names = new Set<string>();
+  for (const match of skillText.matchAll(/(?:^|[\s(/])([\w.-]+\.md)\b/g)) {
+    const name = match[1];
+    if (!name || name === "SKILL.md" || name === "NOTICE.md") continue;
+    if (statSync(join(dir, name), { throwIfNoEntry: false })?.isFile()) names.add(name);
+  }
+  return [...names].sort();
+}
+
 export function loadSkill(root: string, skill: string): string {
-  const file = join(root, "skills", skill, "SKILL.md");
+  const dir = join(root, "skills", skill);
+  const file = join(dir, "SKILL.md");
   if (!statSync(file, { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`Missing skill file: skills/${skill}/SKILL.md`);
   }
-  return readFileSync(file, "utf8");
+  const text = readFileSync(file, "utf8");
+  const extras = referencedMarkdown(text, dir);
+  if (extras.length === 0) return text;
+  let prompt = text.endsWith("\n") ? text : `${text}\n`;
+  for (const name of extras) {
+    const body = readFileSync(join(dir, name), "utf8");
+    prompt += `\n# File: ${name}\n\n${body.endsWith("\n") ? body : `${body}\n`}`;
+  }
+  return prompt;
 }

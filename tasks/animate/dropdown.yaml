@@ -6,7 +6,7 @@ graders:
   - no-ease-in
   - enter-ease-out
   - no-transition-all
-  - transform-opacity-only
+  - no-layout-animation
   - no-scale-from-zero
   - reduced-motion
   - max-duration

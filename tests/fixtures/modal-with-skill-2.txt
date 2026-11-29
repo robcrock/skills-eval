@@ -1,0 +1,212 @@
+```jsx
+import { useEffect, useId, useRef } from "react";
+import { createPortal } from "react-dom";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+
+const EASE_OUT = [0.23, 1, 0.32, 1];
+const DURATION = 0.25;
+
+const CSS = `
+.confirm-root {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.confirm-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+}
+.confirm-panel {
+  position: relative;
+  width: min(100%, 400px);
+  border-radius: 12px;
+  background: #fff;
+  color: #1a1a1a;
+  padding: 20px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.16);
+  transform-origin: center;
+}
+.confirm-panel h2 {
+  margin: 0;
+  font: 600 16px/1.3 system-ui, sans-serif;
+}
+.confirm-panel p {
+  margin: 8px 0 0;
+  font: 400 14px/1.45 system-ui, sans-serif;
+  color: #3d3d3d;
+}
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+.confirm-actions button {
+  appearance: none;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font: 500 14px/1 system-ui, sans-serif;
+  cursor: pointer;
+  background: #f2f2f2;
+  color: #1a1a1a;
+  transition: background-color 140ms ease;
+}
+.confirm-actions button.primary {
+  background: #1a1a1a;
+  color: #fff;
+}
+@media (hover: hover) and (pointer: fine) {
+  .confirm-actions button:hover { background: #e6e6e6; }
+  .confirm-actions button.primary:hover { background: #333; }
+}
+`;
+
+function useDialogStyles() {
+  useEffect(() => {
+    if (document.getElementById("confirm-dialog-styles")) return;
+    const el = document.createElement("style");
+    el.id = "confirm-dialog-styles";
+    el.textContent = CSS;
+    document.head.appendChild(el);
+  }, []);
+}
+
+export function ConfirmDialog({
+  open,
+  title,
+  description,
+  confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
+  onConfirm,
+  onDismiss,
+}) {
+  const reduce = useReducedMotion();
+  const titleId = useId();
+  const descriptionId = useId();
+  const panelRef = useRef(null);
+  const cancelRef = useRef(null);
+  useDialogStyles();
+
+  useEffect(() => {
+    if (!open) return;
+    const previouslyFocused = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const onKey = (event) => {
+      if (event.key === "Escape") onDismiss();
+    };
+    document.addEventListener("keydown", onKey);
+
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = previousOverflow;
+      if (previouslyFocused instanceof HTMLElement) previouslyFocused.focus();
+    };
+  }, [open, onDismiss]);
+
+  useEffect(() => {
+    if (!open || !panelRef.current) return;
+    cancelRef.current?.focus();
+
+    const root = panelRef.current;
+    const onKey = (event) => {
+      if (event.key !== "Tab") return;
+      const items = [...root.querySelectorAll("button:not([disabled])")];
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    root.addEventListener("keydown", onKey);
+    return () => root.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  if (typeof document === "undefined") return null;
+
+  const hidden = reduce
+    ? { opacity: 0 }
+    : { opacity: 0, transform: "scale(0.96)" };
+  const shown = reduce
+    ? { opacity: 1 }
+    : { opacity: 1, transform: "scale(1)" };
+
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <div className="confirm-root">
+          <motion.div
+            className="confirm-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: DURATION, ease: EASE_OUT }}
+            onClick={onDismiss}
+          />
+          <motion.div
+            ref={panelRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
+            aria-describedby={descriptionId}
+            className="confirm-panel"
+            initial={hidden}
+            animate={shown}
+            exit={hidden}
+            transition={{ duration: DURATION, ease: EASE_OUT }}
+          >
+            <h2 id={titleId}>{title}</h2>
+            <p id={descriptionId}>{description}</p>
+            <div className="confirm-actions">
+              <button ref={cancelRef} type="button" onClick={onDismiss}>
+                {cancelLabel}
+              </button>
+              <button className="primary" type="button" onClick={onConfirm}>
+                {confirmLabel}
+              </button>
+            </div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>,
+    document.body
+  );
+}
+
+export default function App() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        Delete project
+      </button>
+      <ConfirmDialog
+        open={open}
+        title="Delete this project?"
+        description="This removes the project and its files. You can’t undo it."
+        confirmLabel="Delete"
+        onConfirm={() => setOpen(false)}
+        onDismiss={() => setOpen(false)}
+      />
+    </>
+  );
+}
+
+import { useState } from "react";
+```
+
+Occasional modal — purpose is preventing a jarring change. Motion, opacity plus `scale(0.96)` (centered; not anchored to a trigger), `cubic-bezier(0.23, 1, 0.32, 1)`, 250ms in and out. Keep `ConfirmDialog` mounted and drive it with `open`, or the exit never plays.
+
+Feel-check the fade against the 0.96 scale at 2–5× in the animation inspector; it should settle, not pop.

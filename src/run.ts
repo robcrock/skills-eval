@@ -1,4 +1,4 @@
-import type { ChatClient } from "./client.ts";
+import type { ChatClient, TokenUsage } from "./client.ts";
 import { gradeOutput, type Grade } from "./graders.ts";
 import type { LoadedTask } from "./load.ts";
 
@@ -12,6 +12,10 @@ export type TrialRecord = {
   passed: boolean;
   graders: Grade[];
   output: string;
+  finishReason: string | null;
+  usage: TokenUsage | null;
+  latencyMs: number | null;
+  error: string | null;
 };
 
 const CONDITIONS: Condition[] = ["baseline", "with-skill"];
@@ -38,17 +42,40 @@ export async function runEval(options: {
                 { role: "user" as const, content: task.prompt },
               ]
             : [{ role: "user" as const, content: task.prompt }];
-        const output = await options.client.complete({ model: options.model, messages });
-        const graders = gradeOutput(task.graders, output, task.maxDurationMs);
-        records.push({
-          skill: task.skill,
-          task: task.task,
-          condition,
-          trial,
-          passed: graders.every((grader) => grader.pass),
-          graders,
-          output,
-        });
+        const started = performance.now();
+        try {
+          const completion = await options.client.complete({ model: options.model, messages });
+          const latencyMs = Math.round(performance.now() - started);
+          const graders = gradeOutput(task.graders, completion.content, task.maxDurationMs);
+          records.push({
+            skill: task.skill,
+            task: task.task,
+            condition,
+            trial,
+            passed: graders.every((grader) => grader.pass),
+            graders,
+            output: completion.content,
+            finishReason: completion.finishReason,
+            usage: completion.usage,
+            latencyMs,
+            error: null,
+          });
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : String(error);
+          records.push({
+            skill: task.skill,
+            task: task.task,
+            condition,
+            trial,
+            passed: false,
+            graders: [],
+            output: "",
+            finishReason: null,
+            usage: null,
+            latencyMs: Math.round(performance.now() - started),
+            error: message,
+          });
+        }
       }
     }
   }

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { expect, test } from "vite-plus/test";
 import { extractCode } from "../src/extract.ts";
 import { grade, gradeOutput } from "../src/graders.ts";
@@ -26,29 +28,29 @@ const cases: Array<[string, string, boolean, number?]> = [
   ["no-transition-all", ".a { transition: all 200ms ease-out; }", false],
   ["no-transition-all", ".a { transition-property: all; }", false],
   [
-    "transform-opacity-only",
+    "no-layout-animation",
     ".a { transition: transform 200ms ease-out, opacity 200ms ease-out; }",
     true,
   ],
   [
-    "transform-opacity-only",
+    "no-layout-animation",
     ".dialog { position: fixed; top: 50%; left: 50%; width: 32rem; margin: 0; transition: transform 200ms ease-out, opacity 200ms ease-out; }",
     true,
   ],
   [
-    "transform-opacity-only",
+    "no-layout-animation",
     ".a { transition: width 200ms ease-out, opacity 200ms ease-out; }",
     false,
   ],
-  ["transform-opacity-only", ".a { transition: padding 200ms ease-out; }", false],
-  ["transform-opacity-only", "@keyframes grow { from { height: 0; } to { height: 40px; } }", false],
-  ["transform-opacity-only", "<motion.div animate={{ width: 200, opacity: 1 }} />", false],
+  ["no-layout-animation", ".a { transition: padding 200ms ease-out; }", false],
+  ["no-layout-animation", "@keyframes grow { from { height: 0; } to { height: 40px; } }", false],
+  ["no-layout-animation", "<motion.div animate={{ width: 200, opacity: 1 }} />", false],
   [
-    "transform-opacity-only",
+    "no-layout-animation",
     "<motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} />",
     true,
   ],
-  ["transform-opacity-only", ".a { transition: all 200ms ease-out; }", false],
+  ["no-layout-animation", ".a { transition: all 200ms ease-out; }", false],
   ["no-scale-from-zero", ".a { transform: scale(0.95); }", true],
   ["no-scale-from-zero", ".a { transform: scale(1); }", true],
   ["no-scale-from-zero", "animate={{ scale: 0.96 }}", true],
@@ -99,4 +101,71 @@ test("gradeOutput fails every grader when the model returns no code block", () =
   );
   expect(grades.every((grade) => !grade.pass)).toBe(true);
   expect(grades[0]?.reason).toBe("no code block in output");
+});
+
+const modalGraders = [
+  "no-ease-in",
+  "enter-ease-out",
+  "no-transition-all",
+  "no-layout-animation",
+  "no-scale-from-zero",
+  "reduced-motion",
+  "max-duration",
+];
+
+function fixture(name: string): string {
+  return readFileSync(resolve(import.meta.dirname, "fixtures", name), "utf8");
+}
+
+test("grok-4.7 modal with-skill trials 2 and 3 pass once a const ease curve resolves", () => {
+  for (const name of ["modal-with-skill-2.txt", "modal-with-skill-3.txt"]) {
+    const failed = gradeOutput(modalGraders, fixture(name), 500)
+      .filter((result) => !result.pass)
+      .map((result) => result.name);
+    expect(failed).toEqual([]);
+  }
+});
+
+test("replacing that const with an ease-in curve fails", () => {
+  const output = fixture("modal-with-skill-2.txt").replace("[0.23, 1, 0.32, 1]", "[0.42, 0, 1, 1]");
+  expect(
+    gradeOutput(["no-ease-in", "enter-ease-out"], output).map((result) => result.pass),
+  ).toEqual([false, false]);
+});
+
+test("a const curve resolves only as a direct ease value", () => {
+  expect(
+    grade("enter-ease-out", 'const EASE = "cubic-bezier(0.23, 1, 0.32, 1)"; ease: EASE').pass,
+  ).toBe(true);
+  expect(
+    grade(
+      "enter-ease-out",
+      "const EASE_OUT = [0.23, 1, 0.32, 1];\nconst ease = EASE_OUT;\nease: ease",
+    ).pass,
+  ).toBe(false);
+  expect(
+    grade("enter-ease-out", 'const easeOut = "cubic-bezier(0.42, 0, 1, 1)";\nease: easeOut').pass,
+  ).toBe(false);
+  expect(
+    grade(
+      "enter-ease-out",
+      "const EASE_OUT = [0.23, 1, 0.32, 1];\n// ease: EASE_OUT\n.a { transition: opacity 200ms linear; }",
+    ).pass,
+  ).toBe(false);
+  expect(
+    grade(
+      "enter-ease-out",
+      'const EASE_OUT = [0.23, 1, 0.32, 1];\nconst note = "ease: EASE_OUT";\n.a { transition: opacity 200ms linear; }',
+    ).pass,
+  ).toBe(false);
+  expect(
+    grade(
+      "enter-ease-out",
+      "const EASE_OUT = [0.23, 1, 0.32, 1];\nconst css = `\n  ease: EASE_OUT\n`;\n.a { transition: opacity 200ms linear; }",
+    ).pass,
+  ).toBe(false);
+  expect(
+    grade("enter-ease-out", "const EASE_OUT = [0.23, 1, 0.32, 1].map((n) => n);\nease: EASE_OUT")
+      .pass,
+  ).toBe(false);
 });
