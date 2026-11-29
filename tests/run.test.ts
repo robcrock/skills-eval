@@ -2,10 +2,16 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test } from "vite-plus/test";
-import { createXaiClient, requireApiKey, type ChatClient, type Completion } from "../src/client.ts";
+import {
+  ApiError,
+  createXaiClient,
+  requireApiKey,
+  type ChatClient,
+  type Completion,
+} from "../src/client.ts";
 import { loadSkill, loadTasks } from "../src/load.ts";
 import { renderReport, summarize } from "../src/report.ts";
-import { runEval } from "../src/run.ts";
+import { runEval, type TrialRecord } from "../src/run.ts";
 
 const root = resolve(import.meta.dirname, "..");
 
@@ -44,7 +50,7 @@ test("eval exits when XAI_API_KEY is missing", () => {
     ["--disable-warning=ExperimentalWarning", "--experimental-strip-types", "src/eval.ts"],
     {
       cwd: root,
-      env: { ...process.env, XAI_API_KEY: "" },
+      env: { ...process.env, XAI_API_KEY: "", EVAL_CONCURRENCY: "6" },
       encoding: "utf8",
     },
   );
@@ -98,6 +104,7 @@ test("stubbed client produces a report", async () => {
   expect(records[0]?.finishReason).toBe("stop");
   expect(records[0]?.usage).toEqual({ promptTokens: 10, completionTokens: 20, totalTokens: 30 });
   expect(records[0]?.latencyMs).toBeGreaterThanOrEqual(0);
+  expect(records[0]?.attempts).toBe(1);
   expect(records[0]?.error).toBeNull();
   expect(
     records.filter((record) => record.condition === "baseline").every((record) => !record.passed),
@@ -133,9 +140,12 @@ test("a thrown trial is recorded and the run continues", async () => {
     client,
     model: "stub",
     trials: 2,
+    concurrency: 1,
   });
   expect(records).toHaveLength(4);
+  expect(calls).toBe(4);
   expect(records[0]?.error).toBe("connection reset");
+  expect(records[0]?.attempts).toBe(1);
   expect(records[0]?.passed).toBe(false);
   expect(records[0]?.graders).toEqual([]);
   expect(records[0]?.output).toBe("");
@@ -211,6 +221,653 @@ test("client leaves usage empty when the response omits it", async () => {
   } finally {
     globalThis.fetch = original;
   }
+});
+
+function fenced(css: string): string {
+  return `\`\`\`css\n${css}\n\`\`\``;
+}
+
+function firstTask() {
+  const task = loadTasks(root)[0];
+  if (!task) throw new Error("missing task");
+  return task;
+}
+
+function skillMap(tasks: readonly { skill: string }[]): Map<string, string> {
+  return new Map(tasks.map((task) => [task.skill, loadSkill(root, task.skill)]));
+}
+
+function comparable(records: TrialRecord[]): unknown[] {
+  return records.map((record) => ({ ...record, latencyMs: 0 }));
+}
+
+function recordKeys(records: TrialRecord[]): string[] {
+  return records.map(
+    (record) => `${record.skill}:${record.task}:${record.condition}:${record.trial}`,
+  );
+}
+
+function expectedKeys(tasks: readonly { skill: string; task: string }[], trials: number): string[] {
+  const keys: string[] = [];
+  for (const task of tasks) {
+    for (const condition of ["baseline", "with-skill"] as const) {
+      for (let trial = 1; trial <= trials; trial += 1) {
+        keys.push(`${task.skill}:${task.task}:${condition}:${trial}`);
+      }
+    }
+  }
+  return keys;
+}
+
+async function waitFor(ready: () => boolean): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (!ready()) {
+    if (Date.now() > deadline) throw new Error("timed out");
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+
+function runCli(args: string[], env: Record<string, string>): ReturnType<typeof spawnSync> {
+  return spawnSync(
+    process.execPath,
+    ["--disable-warning=ExperimentalWarning", "--experimental-strip-types", "src/eval.ts", ...args],
+    { cwd: root, env: { ...process.env, ...env }, encoding: "utf8" },
+  );
+}
+
+async function peakInFlight(
+  concurrency: number | undefined,
+  trials: number,
+  failFirst: number,
+): Promise<number> {
+  const task = firstTask();
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let calls = 0;
+  const pending: Array<() => void> = [];
+  const client: ChatClient = {
+    async complete() {
+      calls += 1;
+      const fail = calls <= failFirst;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise<void>((resolve) => pending.push(resolve));
+      } finally {
+        inFlight -= 1;
+      }
+      if (fail) throw new ApiError(429, "rate", null);
+      return completion(fenced(good));
+    },
+  };
+
+  let settled = false;
+  const run = runEval({
+    tasks: [task],
+    skills: skillMap([task]),
+    client,
+    model: "stub",
+    trials,
+    ...(concurrency === undefined ? {} : { concurrency }),
+    sleep: async () => {},
+    random: () => 0,
+  }).finally(() => {
+    settled = true;
+  });
+
+  const cap = concurrency ?? 6;
+  await waitFor(() => inFlight === cap);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(inFlight).toBe(cap);
+
+  while (!settled) {
+    expect(inFlight).toBeLessThanOrEqual(cap);
+    if (pending.length === 0) {
+      await waitFor(() => pending.length > 0 || settled);
+      continue;
+    }
+    pending.shift()?.();
+  }
+
+  const records = await run;
+  expect(records).toHaveLength(trials * 2);
+  expect(records.every((record) => record.error === null)).toBe(true);
+  expect(maxInFlight).toBeLessThanOrEqual(cap);
+  return maxInFlight;
+}
+
+test("in-flight calls stay within the concurrency cap, including retries", async () => {
+  expect(await peakInFlight(2, 4, 2)).toBe(2);
+});
+
+test("the default concurrency cap is 6", async () => {
+  expect(await peakInFlight(undefined, 5, 0)).toBe(6);
+});
+
+test("concurrency 1 does not overlap and matches a shuffled parallel run", async () => {
+  const tasks = loadTasks(root);
+  const skills = skillMap(tasks);
+  const trials = 2;
+  let active = 0;
+  let maxActive = 0;
+  const respond = (pause: boolean): ChatClient => ({
+    async complete({ messages }) {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      if (pause) await Promise.resolve();
+      else await new Promise((resolve) => setTimeout(resolve, Math.floor(Math.random() * 30)));
+      maxActive = Math.max(maxActive, active);
+      active -= 1;
+      const withSkill = messages.some((message) => message.role === "system");
+      return completion(fenced(withSkill ? good : bad));
+    },
+  });
+
+  const serial = await runEval({
+    tasks,
+    skills,
+    client: respond(true),
+    model: "stub",
+    trials,
+    concurrency: 1,
+  });
+  expect(maxActive).toBe(1);
+
+  active = 0;
+  const parallel = await runEval({
+    tasks,
+    skills,
+    client: respond(false),
+    model: "stub",
+    trials,
+    concurrency: 5,
+  });
+  const again = await runEval({
+    tasks,
+    skills,
+    client: respond(false),
+    model: "stub",
+    trials,
+    concurrency: 5,
+  });
+
+  expect(recordKeys(serial)).toEqual(expectedKeys(tasks, trials));
+  expect(comparable(serial)).toEqual(comparable(parallel));
+  expect(comparable(parallel)).toEqual(comparable(again));
+  const report = renderReport(summarize(parallel), { model: "stub", trials });
+  const dropdown = report.indexOf("| animate | dropdown |");
+  const modal = report.indexOf("| animate | modal |");
+  const toast = report.indexOf("| animate | toast |");
+  expect(dropdown).toBeGreaterThan(-1);
+  expect(dropdown).toBeLessThan(modal);
+  expect(modal).toBeLessThan(toast);
+});
+
+test("reversed completions still write task, condition, trial order", async () => {
+  const task = firstTask();
+  const resolvers: Array<(finish: number) => void> = [];
+  let started = 0;
+  const client: ChatClient = {
+    complete() {
+      started += 1;
+      const start = started;
+      return new Promise((resolve) => {
+        resolvers.push((finish) => {
+          resolve(completion(`finish=${finish} start=${start}`));
+        });
+      });
+    },
+  };
+  const progress: string[] = [];
+  const run = runEval({
+    tasks: [task],
+    skills: skillMap([task]),
+    client,
+    model: "stub",
+    trials: 2,
+    concurrency: 4,
+    onProgress: (done, total) => {
+      progress.push(`${done}/${total} done`);
+    },
+  });
+  await waitFor(() => resolvers.length === 4);
+  expect(started).toBe(4);
+  let finish = 0;
+  for (const resolve of [...resolvers].reverse()) {
+    finish += 1;
+    resolve(finish);
+  }
+  const records = await run;
+  expect(records.map((record) => `${record.condition}:${record.trial}`)).toEqual([
+    "baseline:1",
+    "baseline:2",
+    "with-skill:1",
+    "with-skill:2",
+  ]);
+  expect(records.map((record) => record.output)).toEqual([
+    "finish=4 start=1",
+    "finish=2 start=3",
+    "finish=3 start=2",
+    "finish=1 start=4",
+  ]);
+  expect(progress).toEqual(["1/4 done", "2/4 done", "3/4 done", "4/4 done"]);
+});
+
+test("the queue alternates baseline and with-skill", async () => {
+  const tasks = loadTasks(root);
+  const started: string[] = [];
+  const pending: Array<() => void> = [];
+  const client: ChatClient = {
+    async complete({ messages }) {
+      const user = messages.find((message) => message.role === "user")?.content ?? "";
+      const name = user.includes("dropdown")
+        ? "dropdown"
+        : user.includes("dialog")
+          ? "modal"
+          : "toast";
+      const condition = messages.some((message) => message.role === "system")
+        ? "with-skill"
+        : "baseline";
+      started.push(`${name}:${condition}`);
+      await new Promise<void>((resolve) => pending.push(resolve));
+      return completion(fenced(good));
+    },
+  };
+  const trials = 2;
+  const total = tasks.length * 2 * trials;
+  let settled = false;
+  const run = runEval({
+    tasks,
+    skills: skillMap(tasks),
+    client,
+    model: "stub",
+    trials,
+    concurrency: 4,
+  }).finally(() => {
+    settled = true;
+  });
+
+  while (started.length < total || pending.length > 0) {
+    if (pending.length === 0) {
+      await waitFor(() => pending.length > 0 || settled);
+      if (pending.length === 0) break;
+    }
+    pending.pop()?.();
+    await Promise.resolve();
+  }
+  await run;
+
+  const expected: string[] = [];
+  for (let trial = 0; trial < trials; trial += 1) {
+    for (const name of ["dropdown", "modal", "toast"]) {
+      expected.push(`${name}:baseline`, `${name}:with-skill`);
+    }
+  }
+  expect(started).toEqual(expected);
+  let baseline = 0;
+  let withSkill = 0;
+  for (const start of started) {
+    if (start.endsWith("with-skill")) withSkill += 1;
+    else baseline += 1;
+    expect(Math.abs(baseline - withSkill)).toBeLessThanOrEqual(1);
+  }
+});
+
+test("retries 429 and 5xx with backoff, and does not retry other 4xx", async () => {
+  const task = firstTask();
+  for (const status of [400, 404, 422, 429, 500, 503]) {
+    let calls = 0;
+    const waits: number[] = [];
+    const client: ChatClient = {
+      async complete() {
+        calls += 1;
+        throw new ApiError(status, "no", null);
+      },
+    };
+    const records = await runEval({
+      tasks: [task],
+      skills: skillMap([task]),
+      client,
+      model: "stub",
+      trials: 1,
+      concurrency: 1,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+      random: () => 0,
+    });
+    const retryable = status === 429 || status >= 500;
+    const perJob = retryable ? [500, 1_000, 2_000] : [];
+    expect({
+      status,
+      calls,
+      attempts: records.map((record) => record.attempts),
+      waits,
+      errors: records.map((record) => record.error),
+      passed: records.map((record) => record.passed),
+    }).toEqual({
+      status,
+      calls: retryable ? 8 : 2,
+      attempts: retryable ? [4, 4] : [1, 1],
+      waits: [...perJob, ...perJob],
+      errors: [`xAI API request failed (${status}): no`, `xAI API request failed (${status}): no`],
+      passed: [false, false],
+    });
+  }
+});
+
+test("Retry-After replaces backoff, and a later 400 stops the retry", async () => {
+  const task = firstTask();
+  let baselineCalls = 0;
+  const waits: number[] = [];
+  const client: ChatClient = {
+    async complete({ messages }) {
+      if (messages.some((message) => message.role === "system")) return completion(fenced(good));
+      baselineCalls += 1;
+      if (baselineCalls === 1) throw new ApiError(429, "slow", 4_200);
+      if (baselineCalls === 2) throw new ApiError(503, "down", null);
+      if (baselineCalls === 3) return completion(fenced(bad));
+      throw new ApiError(400, "bad request", null);
+    },
+  };
+  const records = await runEval({
+    tasks: [task],
+    skills: skillMap([task]),
+    client,
+    model: "stub",
+    trials: 1,
+    concurrency: 1,
+    sleep: async (ms) => {
+      waits.push(ms);
+    },
+    random: () => 0,
+  });
+  expect(waits).toEqual([4_200, 1_000]);
+  expect(records.map((record) => [record.condition, record.attempts, record.error])).toEqual([
+    ["baseline", 3, null],
+    ["with-skill", 1, null],
+  ]);
+  expect(records[0]?.passed).toBe(false);
+  expect(records[1]?.passed).toBe(true);
+
+  baselineCalls = 0;
+  waits.length = 0;
+  const stopped = await runEval({
+    tasks: [task],
+    skills: skillMap([task]),
+    client: {
+      async complete({ messages }) {
+        if (messages.some((message) => message.role === "system")) return completion(fenced(good));
+        baselineCalls += 1;
+        if (baselineCalls === 1) throw new ApiError(429, "slow", 15);
+        throw new ApiError(400, "bad request", null);
+      },
+    },
+    model: "stub",
+    trials: 1,
+    concurrency: 1,
+    sleep: async (ms) => {
+      waits.push(ms);
+    },
+    random: () => 1,
+  });
+  expect(waits).toEqual([15]);
+  expect(stopped[0]?.attempts).toBe(2);
+  expect(stopped[0]?.error).toBe("xAI API request failed (400): bad request");
+  expect(stopped[1]?.attempts).toBe(1);
+  expect(stopped[1]?.error).toBeNull();
+  expect(stopped[1]?.passed).toBe(true);
+});
+
+test("backoff jitters between half and the full delay, then caps at 30s", async () => {
+  const task = firstTask();
+  const draws = [0, 1, 0, 1, 0, 1];
+  const waits: number[] = [];
+  let calls = 0;
+  await runEval({
+    tasks: [task],
+    skills: skillMap([task]),
+    client: {
+      async complete() {
+        calls += 1;
+        throw new ApiError(500, "down", null);
+      },
+    },
+    model: "stub",
+    trials: 1,
+    concurrency: 1,
+    sleep: async (ms) => {
+      waits.push(ms);
+    },
+    random: () => draws.shift() ?? 0,
+  });
+  expect(calls).toBe(8);
+  expect(waits).toEqual([500, 2_000, 2_000, 1_000, 1_000, 4_000]);
+
+  const capped: number[] = [];
+  await runEval({
+    tasks: [task],
+    skills: skillMap([task]),
+    client: {
+      async complete() {
+        throw new ApiError(500, "down", null);
+      },
+    },
+    model: "stub",
+    trials: 1,
+    concurrency: 1,
+    maxAttempts: 7,
+    sleep: async (ms) => {
+      capped.push(ms);
+    },
+    random: () => 0,
+  });
+  expect(capped).toEqual([
+    500, 1_000, 2_000, 4_000, 8_000, 15_000, 500, 1_000, 2_000, 4_000, 8_000, 15_000,
+  ]);
+});
+
+test("a plain error is recorded once and the other trials still run", async () => {
+  const task = firstTask();
+  let calls = 0;
+  const records = await runEval({
+    tasks: [task],
+    skills: skillMap([task]),
+    client: {
+      async complete() {
+        calls += 1;
+        throw new Error("status 500");
+      },
+    },
+    model: "stub",
+    trials: 1,
+    concurrency: 2,
+  });
+  expect(calls).toBe(2);
+  expect(records.map((record) => record.attempts)).toEqual([1, 1]);
+  expect(records.every((record) => record.error === "status 500" && !record.passed)).toBe(true);
+});
+
+test("the xAI client keeps status and Retry-After and redacts the key", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response("denied secret-key", { status: 429, headers: { "retry-after": "2" } });
+  try {
+    await expect(
+      createXaiClient("secret-key").complete({
+        model: "grok-4.7",
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    ).rejects.toMatchObject({
+      name: "ApiError",
+      status: 429,
+      retryAfterMs: 2_000,
+      message: "xAI API request failed (429): denied [redacted]",
+    });
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("the xAI client reads an HTTP-date Retry-After and ignores a bad one", async () => {
+  const original = globalThis.fetch;
+  const when = Date.now() + 5_000;
+  globalThis.fetch = async () =>
+    new Response("later", {
+      status: 503,
+      headers: { "retry-after": new Date(when).toUTCString() },
+    });
+  try {
+    const error = await createXaiClient("k")
+      .complete({
+        model: "grok-4.7",
+        messages: [{ role: "user", content: "hi" }],
+      })
+      .then(
+        () => {
+          throw new Error("expected a failure");
+        },
+        (caught: unknown) => caught,
+      );
+    expect(error).toBeInstanceOf(ApiError);
+    if (!(error instanceof ApiError)) throw new Error("expected ApiError");
+    expect(error.status).toBe(503);
+    expect(error.retryAfterMs).toBeGreaterThan(3_000);
+    expect(error.retryAfterMs).toBeLessThan(6_000);
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  globalThis.fetch = async () =>
+    new Response("nope", { status: 500, headers: { "retry-after": "soon" } });
+  try {
+    const error = await createXaiClient("k")
+      .complete({
+        model: "grok-4.7",
+        messages: [{ role: "user", content: "hi" }],
+      })
+      .then(
+        () => {
+          throw new Error("expected a failure");
+        },
+        (caught: unknown) => caught,
+      );
+    expect(error).toBeInstanceOf(ApiError);
+    if (!(error instanceof ApiError)) throw new Error("expected ApiError");
+    expect(error.retryAfterMs).toBeNull();
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("runner retries 429 and 503 from the xAI client and skips 400", async () => {
+  const original = globalThis.fetch;
+  const task = firstTask();
+  const waits: number[] = [];
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1)
+      return new Response("slow secret-key", { status: 429, headers: { "retry-after": "0" } });
+    if (calls === 2) return new Response("down", { status: 503 });
+    return new Response(
+      JSON.stringify({
+        choices: [{ finish_reason: "stop", message: { content: fenced(good) } }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }),
+      { status: 200 },
+    );
+  };
+  try {
+    const records = await runEval({
+      tasks: [task],
+      skills: skillMap([task]),
+      client: createXaiClient("secret-key"),
+      model: "grok-4.7",
+      trials: 1,
+      concurrency: 1,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+      random: () => 0,
+    });
+    expect(calls).toBe(4);
+    expect(waits).toEqual([0, 1_000]);
+    expect(records.map((record) => record.attempts)).toEqual([3, 1]);
+    expect(records[0]?.error).toBeNull();
+    expect(records[0]?.passed).toBe(true);
+    expect(JSON.stringify(records)).not.toContain("secret-key");
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  calls = 0;
+  waits.length = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return new Response("bad secret-key", { status: 400 });
+  };
+  try {
+    const records = await runEval({
+      tasks: [task],
+      skills: skillMap([task]),
+      client: createXaiClient("secret-key"),
+      model: "grok-4.7",
+      trials: 1,
+      concurrency: 1,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    });
+    expect(calls).toBe(2);
+    expect(waits).toEqual([]);
+    expect(records.map((record) => record.attempts)).toEqual([1, 1]);
+    expect(records[0]?.error).toBe("xAI API request failed (400): bad [redacted]");
+    expect(records[1]?.passed).toBe(false);
+    expect(JSON.stringify(records)).not.toContain("secret-key");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("runEval rejects a concurrency below 1", async () => {
+  const task = firstTask();
+  await expect(
+    runEval({
+      tasks: [task],
+      skills: skillMap([task]),
+      client: {
+        async complete() {
+          return completion("x");
+        },
+      },
+      model: "stub",
+      trials: 1,
+      concurrency: 0,
+    }),
+  ).rejects.toThrow(/concurrency must be a positive integer/);
+});
+
+test("eval rejects a bad --concurrency before it touches the key", () => {
+  const missing = runCli(["--concurrency"], { XAI_API_KEY: "secret-key" });
+  expect(missing.status).toBe(1);
+  expect(missing.stderr).toContain("Missing value for --concurrency");
+  expect(missing.stderr).not.toContain("secret-key");
+
+  const zero = runCli(["--concurrency", "0"], { XAI_API_KEY: "secret-key" });
+  expect(zero.status).toBe(1);
+  expect(zero.stderr).toContain("--concurrency must be a positive integer");
+  expect(zero.stderr).not.toContain("secret-key");
+
+  const fromEnv = runCli([], { XAI_API_KEY: "secret-key", EVAL_CONCURRENCY: "-3" });
+  expect(fromEnv.status).toBe(1);
+  expect(fromEnv.stderr).toContain("--concurrency must be a positive integer");
+  expect(fromEnv.stderr).not.toContain("secret-key");
+
+  const flagWins = runCli(["--concurrency", "1"], { XAI_API_KEY: "", EVAL_CONCURRENCY: "nope" });
+  expect(flagWins.status).toBe(1);
+  expect(flagWins.stderr).toContain("Missing XAI_API_KEY");
+  expect(flagWins.stderr).not.toContain("positive integer");
 });
 
 test("client redacts the api key from a failed request", async () => {

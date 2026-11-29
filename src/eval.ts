@@ -35,14 +35,24 @@ function arg(name: string): string | undefined {
   return value;
 }
 
+function positiveInteger(value: string, flag: string): number {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    throw new Error(`${flag} must be a positive integer`);
+  }
+  return parsed;
+}
+
 async function main(): Promise<void> {
   loadEnvFile(join(root, ".env"));
-  const apiKey = requireApiKey();
-  const trials = Number(arg("trials") ?? "3");
-  if (!Number.isInteger(trials) || trials < 1)
-    throw new Error("--trials must be a positive integer");
+  const trials = positiveInteger(arg("trials") ?? "3", "--trials");
+  const concurrency = positiveInteger(
+    arg("concurrency") ?? process.env.EVAL_CONCURRENCY ?? "6",
+    "--concurrency",
+  );
   const model = arg("model") ?? process.env.XAI_MODEL ?? "grok-4.7";
   const skillFilter = arg("skill");
+  const apiKey = requireApiKey();
 
   const tasks = loadTasks(root, skillFilter);
   const skills = new Map<string, string>();
@@ -56,8 +66,9 @@ async function main(): Promise<void> {
     client: createXaiClient(apiKey),
     model,
     trials,
-    onTrial: (info) => {
-      console.error(`${info.skill}/${info.task} ${info.condition} ${info.trial}/${trials}`);
+    concurrency,
+    onProgress: (done, total) => {
+      console.error(`${done}/${total} done`);
     },
   });
 

@@ -2,7 +2,7 @@
 
 Evaluate an agent skill by running each task through the xAI API twice: once with no skill (baseline) and once with the skill files as the system prompt. Everything else stays the same. Deterministic graders score the code blocks in the reply. The report shows the pass rate for each condition and the delta.
 
-A trial passes only when every grader on that task passes. Raw JSONL is written under `results/` and is gitignored. Each row is one trial and includes `finishReason`, `usage` (`promptTokens`, `completionTokens`, `totalTokens`), `latencyMs`, and `error`. `usage` is null when the response has no token counts. If the model call throws, `error` is the message, that trial does not pass, and the run continues. The markdown report has the pass rates, a per-grader breakdown, and counts of trials that returned no code or threw.
+A trial passes only when every grader on that task passes. Raw JSONL is written under `results/` and is gitignored. Each row is one trial and includes `finishReason`, `usage` (`promptTokens`, `completionTokens`, `totalTokens`), `latencyMs`, `attempts`, and `error`. `usage` is null when the response has no token counts. If the model call throws, `error` is the message, that trial does not pass, and the run continues. The markdown report has the pass rates, a per-grader breakdown, and counts of trials that returned no code or threw.
 
 ## Run
 
@@ -15,11 +15,15 @@ vpr eval               # or: vp run eval
 The runner exits immediately if `XAI_API_KEY` is missing. It never prints the key.
 
 ```bash
-vp run eval --trials 3 --model grok-4.7
+vp run eval --trials 3 --concurrency 6 --model grok-4.7
 vp run eval --skill animate
 ```
 
-`--trials` defaults to 3. `--model` defaults to `grok-4.7`, or `XAI_MODEL` when that is set. `--skill` limits the run to one skill directory; omit it to run every task under `tasks/`.
+`--trials` defaults to 3. `--model` defaults to `grok-4.7`, or `XAI_MODEL` when that is set. `--concurrency` defaults to 6, or `EVAL_CONCURRENCY` when that is set; the flag wins when both are set. It is how many trials are in flight. `--concurrency 1` runs one trial at a time. `--skill` limits the run to one skill directory; omit it to run every task under `tasks/`.
+
+Baseline and with-skill trials alternate in the queue, so a rate limit mid-run hits both conditions. JSONL rows and the markdown report stay in skill, task, condition, trial order. Stderr prints `12/18 done` as each trial finishes, and never prints the API key.
+
+A 429 or 5xx response is retried with exponential backoff and jitter, at most 4 attempts. The ceiling starts at 1s, doubles, and stops at 30s; the wait is between half of that and the ceiling. A `Retry-After` header replaces that wait. Any other 4xx is not retried. `attempts` is how many calls that trial made. A trial that still errors is recorded, and the run continues.
 
 Re-grade a saved JSONL with the current graders, without calling the API:
 
