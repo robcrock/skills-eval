@@ -9,6 +9,8 @@
     "check": "vp check"
   },
   "dependencies": {
+    "@ai-sdk/xai": "5.0.53",
+    "ai": "7.0.185",
     "yaml": "^2.8.1",
     "zod": "^4.1.12"
   },
