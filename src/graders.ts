@@ -422,6 +422,7 @@ export function grade(name: string, code: string, maxDurationMs?: number): Grade
   return { name, ...grader(code, maxDurationMs) };
 }
 
+/** Apply each grader to fenced code in the model output. */
 export function gradeOutput(names: string[], output: string, maxDurationMs?: number): Grade[] {
   const code = extractCode(output);
   if (!code.trim()) {
@@ -429,3 +430,6 @@ export function gradeOutput(names: string[], output: string, maxDurationMs?: num
   }
   return names.map((name) => grade(name, code, maxDurationMs));
 }
+
+/** Evaluator entry point: same as gradeOutput. */
+export const evaluate = gradeOutput;

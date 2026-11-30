@@ -3,14 +3,22 @@ import {
   ApiError,
   isRequestTimeout,
   StreamError,
-  type ChatClient,
+  type Adapter,
   type TokenUsage,
 } from "./client.ts";
-import { gradeOutput, type Grade } from "./graders.ts";
+import { evaluate, type Grade } from "./graders.ts";
 import { applicableGraders, type LoadedTask } from "./load.ts";
 
+/** Arm of the paired A/B (also called a condition): no skill vs skill as system prompt. */
 export type Condition = "baseline" | "with-skill";
 
+/** Alias for Condition when speaking in experiment / harness terms. */
+export type Arm = Condition;
+
+/**
+ * One sample for a task × arm. Closest to a single-trace row in LLM observability
+ * tools (one model span inside). JSONL field names stay `condition` and `trial`.
+ */
 export type TrialRecord = {
   skill: string;
   task: string;
@@ -47,7 +55,8 @@ type Job = {
 export async function runEval(options: {
   tasks: LoadedTask[];
   skills: ReadonlyMap<string, string>;
-  client: ChatClient;
+  /** LLM adapter used for every trial. */
+  client: Adapter;
   model: string;
   trials: number;
   concurrency?: number;
@@ -139,7 +148,7 @@ async function runPool<T>(
 async function runTrial(
   job: Job,
   options: {
-    client: ChatClient;
+    client: Adapter;
     model: string;
     maxAttempts: number;
     sleep: (ms: number) => Promise<void>;
@@ -161,7 +170,7 @@ async function runTrial(
     attempts += 1;
     try {
       const completion = await options.client.complete({ model: options.model, messages });
-      const graders = gradeOutput(names, completion.content, job.task.maxDurationMs);
+      const graders = evaluate(names, completion.content, job.task.maxDurationMs);
       return trialRecord(job, {
         passed: graders.every((grader) => grader.pass),
         graders,

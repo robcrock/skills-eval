@@ -5,6 +5,9 @@ import { loadSkill, loadTasks } from "./load.ts";
 import { renderReport, summarize } from "./report.ts";
 import { runEval } from "./run.ts";
 
+// Eval run: load a dataset, call the xAI adapter on each task × arm × trial,
+// evaluate with graders, write JSONL + markdown under results/.
+
 const root = resolve(import.meta.dirname, "..");
 
 function loadEnvFile(file: string): void {
