@@ -60,6 +60,7 @@ for (const [index, line] of readFileSync(file, "utf8").split("\n").entries()) {
     finishReason: null,
     usage: null,
     latencyMs: null,
+    ttftMs: null,
     attempts,
     error,
   });

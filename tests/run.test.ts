@@ -6,6 +6,7 @@ import {
   ApiError,
   createXaiClient,
   requireApiKey,
+  TimeoutError,
   type ChatClient,
   type Completion,
 } from "../src/client.ts";
@@ -19,7 +20,8 @@ function completion(content: string): Completion {
   return {
     content,
     finishReason: "stop",
-    usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30 },
+    usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30, reasoningTokens: null },
+    ttftMs: 15,
   };
 }
 
@@ -104,7 +106,13 @@ test("stubbed client produces a report", async () => {
     expect(report).toContain(`| animate | ${task} | 0/2 (0%) | 2/2 (100%) | +100% |`);
   }
   expect(records[0]?.finishReason).toBe("stop");
-  expect(records[0]?.usage).toEqual({ promptTokens: 10, completionTokens: 20, totalTokens: 30 });
+  expect(records[0]?.usage).toEqual({
+    promptTokens: 10,
+    completionTokens: 20,
+    totalTokens: 30,
+    reasoningTokens: null,
+  });
+  expect(records[0]?.ttftMs).toBe(15);
   expect(records[0]?.latencyMs).toBeGreaterThanOrEqual(0);
   expect(records[0]?.attempts).toBe(1);
   expect(records[0]?.error).toBeNull();
@@ -163,6 +171,45 @@ test("a thrown trial is recorded and the run continues", async () => {
   expect(report).toContain("| animate | dropdown | max-duration | 1/2 | 2/2 |");
 });
 
+test("report averages reasoning tokens and shows the timeout", async () => {
+  const task = firstTask();
+  const reasoning: Array<number | null> = [10, 15, null, 40];
+  let call = 0;
+  const records = await runEval({
+    tasks: [task],
+    skills: skillMap([task]),
+    client: {
+      async complete({ messages }) {
+        const tokens = reasoning[call];
+        if (tokens === undefined) throw new Error(`unexpected call ${call}`);
+        call += 1;
+        const withSkill = messages.some((message) => message.role === "system");
+        return {
+          content: fenced(withSkill ? good : bad),
+          finishReason: "stop",
+          usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3, reasoningTokens: tokens },
+          ttftMs: 8,
+        };
+      },
+    },
+    model: "stub",
+    trials: 2,
+    concurrency: 1,
+  });
+  expect(records.map((record) => record.usage?.reasoningTokens)).toEqual([10, null, 15, 40]);
+  expect(records.every((record) => record.ttftMs === 8)).toBe(true);
+  const report = renderReport(summarize(records), {
+    model: "stub",
+    trials: 2,
+    concurrency: 1,
+    timeoutMs: 1_800_000,
+  });
+  expect(report).toContain(
+    "Model: `stub` · Trials per condition: 2 · Concurrency: 1 · Timeout: 1800000ms · Attempts: 4 · Retries: 0",
+  );
+  expect(report).toContain("| animate | dropdown | 0/2 (0%) | 2/2 (100%) | +100% | 10 / 28 |");
+});
+
 test("report counts trials that return no code", async () => {
   const task = loadTasks(root)[0];
   if (!task) throw new Error("missing task");
@@ -187,42 +234,125 @@ test("report counts trials that return no code", async () => {
   expect(report).toContain("| animate | dropdown | enter-ease-out | 1/1 | 0/1 |");
 });
 
-test("client keeps finish reason and token usage", async () => {
+function sse(events: readonly unknown[]): Response {
+  const body = events
+    .map((event) => `data: ${event === "[DONE]" ? "[DONE]" : JSON.stringify(event)}\n\n`)
+    .join("");
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+test("client concatenates content deltas and records usage, reasoning tokens, and ttft", async () => {
   const original = globalThis.fetch;
-  globalThis.fetch = async () =>
-    new Response(
-      JSON.stringify({
-        choices: [{ finish_reason: "length", message: { content: "hello" } }],
-        usage: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18, extra: true },
+  let request: unknown;
+  const reasoning = `data: ${JSON.stringify({
+    choices: [{ delta: { reasoning_content: "hidden chain" }, finish_reason: null }],
+  })}\n\n`;
+  const first = `data: ${JSON.stringify({
+    choices: [{ delta: { content: "hel" }, finish_reason: null }],
+  })}\n\n`;
+  const rest = [
+    `data: ${JSON.stringify({
+      choices: [{ delta: { content: "lo" }, finish_reason: "stop" }],
+    })}\n\n`,
+    `data: ${JSON.stringify({
+      choices: [],
+      usage: {
+        prompt_tokens: 11,
+        completion_tokens: 7,
+        total_tokens: 18,
+        extra: true,
+        completion_tokens_details: { reasoning_tokens: 42 },
+      },
+    })}\n\n`,
+    "data: [DONE]\n\n",
+  ].join("");
+  const encoder = new TextEncoder();
+  globalThis.fetch = async (_input, init) => {
+    if (typeof init?.body !== "string") throw new Error("expected a JSON request body");
+    request = JSON.parse(init.body);
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    return new Response(
+      new ReadableStream({
+        async start(controller) {
+          controller.enqueue(encoder.encode(reasoning.slice(0, 12)));
+          controller.enqueue(encoder.encode(reasoning.slice(12)));
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          controller.enqueue(encoder.encode(first));
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          const mid = Math.floor(rest.length / 2);
+          controller.enqueue(encoder.encode(rest.slice(0, mid)));
+          controller.enqueue(encoder.encode(rest.slice(mid)));
+          controller.close();
+        },
       }),
-      { status: 200 },
+      { status: 200, headers: { "content-type": "text/event-stream" } },
     );
+  };
   try {
+    const started = performance.now();
     const result = await createXaiClient("secret-key").complete({
       model: "grok-4.7",
       messages: [{ role: "user", content: "hi" }],
     });
-    expect(result).toEqual({
-      content: "hello",
-      finishReason: "length",
-      usage: { promptTokens: 11, completionTokens: 7, totalTokens: 18 },
+    const elapsed = performance.now() - started;
+    expect(request).toEqual({
+      model: "grok-4.7",
+      messages: [{ role: "user", content: "hi" }],
+      stream: true,
+      stream_options: { include_usage: true },
     });
+    expect(result.content).toBe("hello");
+    expect(result.content).not.toContain("hidden chain");
+    expect(result.finishReason).toBe("stop");
+    expect(result.usage).toEqual({
+      promptTokens: 11,
+      completionTokens: 7,
+      totalTokens: 18,
+      reasoningTokens: 42,
+    });
+    expect(result.ttftMs).toBeGreaterThanOrEqual(40);
+    expect(result.ttftMs).toBeLessThan(elapsed - 30);
   } finally {
     globalThis.fetch = original;
   }
 });
 
-test("client leaves usage empty when the response omits it", async () => {
+test("client leaves usage empty when the stream omits it", async () => {
   const original = globalThis.fetch;
-  globalThis.fetch = async () =>
-    new Response(JSON.stringify({ choices: [{ message: { content: "hello" } }] }), { status: 200 });
+  globalThis.fetch = async () => sse([{ choices: [{ delta: { content: "hello" } }] }, "[DONE]"]);
   try {
     const result = await createXaiClient("secret-key").complete({
       model: "grok-4.7",
       messages: [{ role: "user", content: "hi" }],
     });
+    expect(result.content).toBe("hello");
     expect(result.finishReason).toBeNull();
     expect(result.usage).toBeNull();
+    expect(result.ttftMs).toBeGreaterThanOrEqual(0);
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  globalThis.fetch = async () =>
+    sse([
+      {
+        choices: [{ delta: { content: "hello" }, finish_reason: "length" }],
+        usage: { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 },
+      },
+      "[DONE]",
+    ]);
+  try {
+    const result = await createXaiClient("secret-key").complete({
+      model: "grok-4.7",
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(result.finishReason).toBe("length");
+    expect(result.usage).toEqual({
+      promptTokens: 3,
+      completionTokens: 4,
+      totalTokens: 7,
+      reasoningTokens: null,
+    });
   } finally {
     globalThis.fetch = original;
   }
@@ -672,20 +802,26 @@ test("backoff jitters between half and the full delay, then caps at 30s", async 
   ]);
 });
 
-test("retries a transport error and a timeout, and does not retry other failures", async () => {
+test("retries a transport error, and does not retry a timeout or other failures", async () => {
   const task = firstTask();
   const cases: Array<{ error: Error; retryable: boolean }> = [
     { error: new TypeError("fetch failed"), retryable: true },
+    { error: new Error("fetch failed", { cause: new TypeError("fetch failed") }), retryable: true },
     {
       error: new DOMException("The operation was aborted due to timeout", "TimeoutError"),
-      retryable: true,
+      retryable: false,
     },
-    { error: new Error("fetch failed", { cause: new TypeError("fetch failed") }), retryable: true },
     {
       error: new Error("The operation was aborted due to timeout", {
         cause: new DOMException("The operation was aborted due to timeout", "TimeoutError"),
       }),
-      retryable: true,
+      retryable: false,
+    },
+    {
+      error: new TypeError("fetch failed", {
+        cause: new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+      }),
+      retryable: false,
     },
     { error: new Error("fetch failed"), retryable: false },
     { error: new ApiError(400, "no", null), retryable: false },
@@ -830,13 +966,18 @@ test("runner retries 429 and 503 from the xAI client and skips 400", async () =>
     if (calls === 1)
       return new Response("slow secret-key", { status: 429, headers: { "retry-after": "0" } });
     if (calls === 2) return new Response("down", { status: 503 });
-    return new Response(
-      JSON.stringify({
-        choices: [{ finish_reason: "stop", message: { content: fenced(good) } }],
-        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-      }),
-      { status: 200 },
-    );
+    return sse([
+      {
+        choices: [{ finish_reason: "stop", delta: { content: fenced(good) } }],
+        usage: {
+          prompt_tokens: 1,
+          completion_tokens: 1,
+          total_tokens: 2,
+          completion_tokens_details: { reasoning_tokens: 9 },
+        },
+      },
+      "[DONE]",
+    ]);
   };
   try {
     const records = await runEval({
@@ -856,6 +997,8 @@ test("runner retries 429 and 503 from the xAI client and skips 400", async () =>
     expect(records.map((record) => record.attempts)).toEqual([3, 1]);
     expect(records[0]?.error).toBeNull();
     expect(records[0]?.passed).toBe(true);
+    expect(records[0]?.usage?.reasoningTokens).toBe(9);
+    expect(records[0]?.ttftMs).toBeGreaterThanOrEqual(0);
     expect(JSON.stringify(records)).not.toContain("secret-key");
   } finally {
     globalThis.fetch = original;
@@ -930,6 +1073,28 @@ test("eval rejects a bad --concurrency before it touches the key", () => {
   expect(flagWins.stderr).not.toContain("positive integer");
 });
 
+test("eval rejects a bad --timeout before it touches the key", () => {
+  const missing = runCli(["--timeout"], { XAI_API_KEY: "secret-key" });
+  expect(missing.status).toBe(1);
+  expect(missing.stderr).toContain("Missing value for --timeout");
+  expect(missing.stderr).not.toContain("secret-key");
+
+  const zero = runCli(["--timeout", "0"], { XAI_API_KEY: "secret-key" });
+  expect(zero.status).toBe(1);
+  expect(zero.stderr).toContain("--timeout must be a positive integer");
+  expect(zero.stderr).not.toContain("secret-key");
+
+  const fromEnv = runCli([], { XAI_API_KEY: "secret-key", EVAL_TIMEOUT_MS: "-3" });
+  expect(fromEnv.status).toBe(1);
+  expect(fromEnv.stderr).toContain("--timeout must be a positive integer");
+  expect(fromEnv.stderr).not.toContain("secret-key");
+
+  const flagWins = runCli(["--timeout", "1000"], { XAI_API_KEY: "", EVAL_TIMEOUT_MS: "nope" });
+  expect(flagWins.status).toBe(1);
+  expect(flagWins.stderr).toContain("Missing XAI_API_KEY");
+  expect(flagWins.stderr).not.toContain("positive integer");
+});
+
 test("client redacts the api key from a failed request and keeps the cause", async () => {
   const original = globalThis.fetch;
   const cause = new Error("network down secret-key");
@@ -957,40 +1122,99 @@ test("client redacts the api key from a failed request and keeps the cause", asy
   }
 });
 
-test("runner retries fetch failures and timeouts from the xAI client", async () => {
+test("runner retries fetch failures from the xAI client", async () => {
   const original = globalThis.fetch;
   const task = firstTask();
-  const failures = [
-    new TypeError("fetch failed"),
-    new DOMException("The operation was aborted due to timeout", "TimeoutError"),
-  ];
+  const failure = new TypeError("fetch failed");
+  let calls = 0;
+  const waits: number[] = [];
+  globalThis.fetch = async () => {
+    calls += 1;
+    throw failure;
+  };
   try {
-    for (const failure of failures) {
-      let calls = 0;
-      const waits: number[] = [];
-      globalThis.fetch = async () => {
-        calls += 1;
-        throw failure;
+    const records = await runEval({
+      tasks: [task],
+      skills: skillMap([task]),
+      client: createXaiClient("secret-key"),
+      model: "grok-4.7",
+      trials: 1,
+      concurrency: 1,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+      random: () => 0,
+    });
+    expect(calls).toBe(8);
+    expect(waits).toEqual([500, 1_000, 2_000, 500, 1_000, 2_000]);
+    expect(records.map((record) => record.attempts)).toEqual([4, 4]);
+    expect(records.map((record) => record.error)).toEqual([failure.message, failure.message]);
+    expect(records.every((record) => record.ttftMs === null && !record.passed)).toBe(true);
+    expect(JSON.stringify(records)).not.toContain("secret-key");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a full-budget timeout is not retried and keeps its cause", async () => {
+  const original = globalThis.fetch;
+  const task = firstTask();
+  let calls = 0;
+  const waits: number[] = [];
+  globalThis.fetch = (_input, init) => {
+    calls += 1;
+    return new Promise((_resolve, reject) => {
+      const signal = init?.signal;
+      if (!signal) {
+        reject(new Error("missing abort signal"));
+        return;
+      }
+      const fail = () => {
+        reject(new TypeError("fetch failed", { cause: signal.reason }));
       };
-      const records = await runEval({
-        tasks: [task],
-        skills: skillMap([task]),
-        client: createXaiClient("secret-key"),
-        model: "grok-4.7",
-        trials: 1,
-        concurrency: 1,
-        sleep: async (ms) => {
-          waits.push(ms);
+      if (signal.aborted) fail();
+      else signal.addEventListener("abort", fail, { once: true });
+    });
+  };
+  try {
+    const thrown = await createXaiClient("secret-key", { timeoutMs: 20 })
+      .complete({ model: "grok-4.7", messages: [{ role: "user", content: "hi" }] })
+      .then(
+        () => {
+          throw new Error("expected a timeout");
         },
-        random: () => 0,
-      });
-      expect(calls).toBe(8);
-      expect(waits).toEqual([500, 1_000, 2_000, 500, 1_000, 2_000]);
-      expect(records.map((record) => record.attempts)).toEqual([4, 4]);
-      expect(records.map((record) => record.error)).toEqual([failure.message, failure.message]);
-      expect(records.every((record) => !record.passed)).toBe(true);
-      expect(JSON.stringify(records)).not.toContain("secret-key");
-    }
+        (caught: unknown) => caught,
+      );
+    expect(thrown).toBeInstanceOf(TimeoutError);
+    if (!(thrown instanceof TimeoutError)) throw new Error("expected TimeoutError");
+    expect(thrown.message).toBe("xAI request timed out after 20ms");
+    expect(thrown.cause).toBeInstanceOf(TypeError);
+    if (!(thrown.cause instanceof TypeError)) throw new Error("expected fetch failure");
+    expect(thrown.cause.message).toBe("fetch failed");
+    expect(thrown.cause.cause).toMatchObject({ name: "TimeoutError" });
+
+    calls = 0;
+    const records = await runEval({
+      tasks: [task],
+      skills: skillMap([task]),
+      client: createXaiClient("secret-key", { timeoutMs: 20 }),
+      model: "grok-4.7",
+      trials: 1,
+      concurrency: 1,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+      random: () => 0,
+    });
+    expect(calls).toBe(2);
+    expect(waits).toEqual([]);
+    expect(records.map((record) => record.attempts)).toEqual([1, 1]);
+    expect(records.map((record) => record.error)).toEqual([
+      "xAI request timed out after 20ms",
+      "xAI request timed out after 20ms",
+    ]);
+    expect(records.every((record) => record.ttftMs === null && !record.passed)).toBe(true);
+    expect(JSON.stringify(records)).not.toContain("secret-key");
   } finally {
     globalThis.fetch = original;
   }

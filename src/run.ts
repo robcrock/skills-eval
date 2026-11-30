@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { ApiError, type ChatClient, type TokenUsage } from "./client.ts";
+import { ApiError, isRequestTimeout, type ChatClient, type TokenUsage } from "./client.ts";
 import { gradeOutput, type Grade } from "./graders.ts";
 import type { LoadedTask } from "./load.ts";
 
@@ -16,6 +16,7 @@ export type TrialRecord = {
   finishReason: string | null;
   usage: TokenUsage | null;
   latencyMs: number | null;
+  ttftMs: number | null;
   attempts: number;
   error: string | null;
 };
@@ -160,6 +161,7 @@ async function runTrial(
         finishReason: completion.finishReason,
         usage: completion.usage,
         latencyMs: elapsed(started),
+        ttftMs: completion.ttftMs,
         attempts,
         error: null,
       });
@@ -179,6 +181,7 @@ async function runTrial(
         finishReason: null,
         usage: null,
         latencyMs: elapsed(started),
+        ttftMs: null,
         attempts,
         error: error instanceof Error ? error.message : String(error),
       });
@@ -195,6 +198,7 @@ function trialRecord(
     finishReason: string | null;
     usage: TokenUsage | null;
     latencyMs: number;
+    ttftMs: number | null;
     attempts: number;
     error: string | null;
   },
@@ -209,28 +213,26 @@ function trialRecord(
 }
 
 function isRetryable(error: unknown): boolean {
+  // A timeout already used the whole budget. Node fetch reports it as
+  // TypeError("fetch failed") with a TimeoutError cause, so check it first.
+  if (isRequestTimeout(error)) return false;
   if (error instanceof ApiError) {
     return error.status === 429 || (error.status >= 500 && error.status <= 599);
   }
   return isTransportFailure(error);
 }
 
-// Node fetch rejects a network failure as TypeError("fetch failed") and
-// AbortSignal.timeout as a TimeoutError. The client wraps either and keeps
-// the original error as cause.
+// Node fetch rejects a dropped connection as TypeError("fetch failed").
+// The client keeps that error as cause.
 function isTransportFailure(error: unknown): boolean {
   const seen = new Set<unknown>();
   let current: unknown = error;
   while (typeof current === "object" && current !== null && !seen.has(current)) {
     seen.add(current);
-    if (isTimeout(current) || isFetchFailure(current)) return true;
+    if (isFetchFailure(current)) return true;
     current = "cause" in current ? current.cause : undefined;
   }
   return false;
-}
-
-function isTimeout(error: object): boolean {
-  return "name" in error && error.name === "TimeoutError";
 }
 
 function isFetchFailure(error: object): boolean {
