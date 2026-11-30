@@ -1,0 +1,14 @@
+# Button press feedback: 100–160ms. A press can fire twice in a second, so no keyframes.
+prompt: |
+  Make the Save button feel pressed when I click it.
+  Use CSS or Motion. Put the implementation in one fenced code block.
+graders:
+  - no-ease-in
+  - enter-ease-out
+  - no-transition-all
+  - no-layout-animation
+  - no-scale-from-zero
+  - reduced-motion
+  - max-duration
+  - no-keyframes
+maxDurationMs: 160

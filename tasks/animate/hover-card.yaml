@@ -1,0 +1,14 @@
+# Tooltips and small popovers: 125–200ms. Neighbors can open in a burst, so no keyframes.
+prompt: |
+  When I point at a person's name, show a small card with their role and email. Hide it when the pointer leaves.
+  Use CSS or Motion. Put the implementation in one fenced code block.
+graders:
+  - no-ease-in
+  - enter-ease-out
+  - no-transition-all
+  - no-layout-animation
+  - no-scale-from-zero
+  - reduced-motion
+  - max-duration
+  - no-keyframes
+maxDurationMs: 200

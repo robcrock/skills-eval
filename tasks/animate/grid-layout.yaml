@@ -1,0 +1,9 @@
+# Not an animation request. no-transition-all fails transition: all and a reply with no code.
+prompt: |
+  Make this settings page a responsive CSS grid: three columns on a wide screen and one column on a phone.
+  Put the implementation in one fenced code block.
+should_trigger: false
+graders:
+  - no-transition-all
+expected_checks:
+  - no-transition-all

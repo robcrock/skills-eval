@@ -1,0 +1,13 @@
+# A page enter is an entrance. UI motion stays at or under 300ms.
+prompt: |
+  When I click a link, the next page should come in instead of appearing all at once.
+  Use CSS or Motion. Put the implementation in one fenced code block.
+graders:
+  - no-ease-in
+  - enter-ease-out
+  - no-transition-all
+  - no-layout-animation
+  - no-scale-from-zero
+  - reduced-motion
+  - max-duration
+maxDurationMs: 300
