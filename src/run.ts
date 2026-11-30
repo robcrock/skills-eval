@@ -1,5 +1,11 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { ApiError, isRequestTimeout, type ChatClient, type TokenUsage } from "./client.ts";
+import {
+  ApiError,
+  isRequestTimeout,
+  StreamError,
+  type ChatClient,
+  type TokenUsage,
+} from "./client.ts";
 import { gradeOutput, type Grade } from "./graders.ts";
 import { applicableGraders, type LoadedTask } from "./load.ts";
 
@@ -219,6 +225,7 @@ function isRetryable(error: unknown): boolean {
   // A timeout already used the whole budget. Node fetch reports it as
   // TypeError("fetch failed") with a TimeoutError cause, so check it first.
   if (isRequestTimeout(error)) return false;
+  if (error instanceof StreamError) return true;
   if (error instanceof ApiError) {
     return error.status === 429 || (error.status >= 500 && error.status <= 599);
   }

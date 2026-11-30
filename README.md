@@ -25,7 +25,7 @@ The client streams the completion. Reasoning deltas are not graded. The reasonin
 
 Baseline and with-skill trials alternate in the queue, so a rate limit mid-run hits both conditions. JSONL rows and the markdown report stay in skill, task, condition, trial order. Stderr prints `12/90 done` as each trial finishes, and never prints the API key.
 
-A 429 or 5xx response, or a network error, is retried with exponential backoff and jitter, at most 4 attempts. The ceiling starts at 1s, doubles, and stops at 30s; the wait is between half of that and the ceiling. A `Retry-After` header replaces that wait. A timeout at the full request budget is not retried. Any other failure, including any other 4xx, stops the retry. `attempts` is how many calls that trial made. A trial that still errors is recorded, and the run continues. Retries in the report are attempts past the first.
+A 429 or 5xx response, a network error, or a mid-stream error is retried with exponential backoff and jitter, at most 4 attempts. The ceiling starts at 1s, doubles, and stops at 30s; the wait is between half of that and the ceiling. A `Retry-After` header replaces that wait. A timeout at the full request budget is not retried. Any other failure, including any other 4xx, stops the retry. `attempts` is how many calls that trial made. A trial that still errors is recorded, and the run continues. Retries in the report are attempts past the first.
 
 Re-grade a saved JSONL with the current graders, without calling the API. A regrade header includes attempts and retries from the saved rows. Concurrency is recorded only on a live run:
 
@@ -42,7 +42,7 @@ vp test
 
 ## Latest results
 
-[`reports/animate-grok-4.7.md`](reports/animate-grok-4.7.md) is a real run: grok-4.7 on 2026-11-29, 3 trials per condition, concurrency 6.
+[`reports/animate-grok-4.7.md`](reports/animate-grok-4.7.md) is a real run: grok-4.7 on 2026-11-29, 15 animate tasks (10 positive, 5 negative), 3 trials per condition, concurrency 6, timeout 1800s.
 
 ## Layout
 

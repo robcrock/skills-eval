@@ -37,6 +37,13 @@ export class TimeoutError extends Error {
   }
 }
 
+export class StreamError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "StreamError";
+  }
+}
+
 export const DEFAULT_TIMEOUT_MS = 1_800_000;
 
 const XAI_URL = "https://api.x.ai/v1/chat/completions";
@@ -106,6 +113,10 @@ export function createXaiClient(apiKey: string, options?: { timeoutMs?: number }
         return await readStream(response, started);
       } catch (error) {
         if (error instanceof ApiError) throw error;
+        if (error instanceof StreamError) {
+          const message = redact(error.message, apiKey);
+          throw message === error.message ? error : new StreamError(message, { cause: error });
+        }
         if (isRequestTimeout(error)) {
           throw new TimeoutError(redact(`xAI request timed out after ${timeoutMs}ms`, apiKey), {
             cause: error,
@@ -123,6 +134,7 @@ type StreamState = {
   finishReason: string | null;
   usage: TokenUsage | null;
   ttftMs: number | null;
+  sawChoice: boolean;
 };
 
 async function readStream(response: Response, started: number): Promise<Completion> {
@@ -130,15 +142,20 @@ async function readStream(response: Response, started: number): Promise<Completi
   if (!body) throw new Error("xAI API returned an empty stream");
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  const state: StreamState = { content: "", finishReason: null, usage: null, ttftMs: null };
+  const state: StreamState = {
+    content: "",
+    finishReason: null,
+    usage: null,
+    ttftMs: null,
+    sawChoice: false,
+  };
   let buffer = "";
-  let sawData = false;
 
   const consume = (event: string): void => {
-    const data = eventData(event);
-    if (data === null) return;
-    sawData = true;
-    const trimmed = data.trim();
+    const fields = readEvent(event);
+    if (fields.name === "error") throw new StreamError(streamErrorMessage(fields.data));
+    if (fields.data === null) return;
+    const trimmed = fields.data.trim();
     if (!trimmed || trimmed === "[DONE]") return;
     let chunk: unknown;
     try {
@@ -161,8 +178,13 @@ async function readStream(response: Response, started: number): Promise<Completi
     await reader.cancel().catch(() => undefined);
   }
 
-  if (!sawData) throw new Error("xAI API returned no stream events");
-  return state;
+  if (!state.sawChoice) throw new Error("xAI API returned no completion");
+  return {
+    content: state.content,
+    finishReason: state.finishReason,
+    usage: state.usage,
+    ttftMs: state.ttftMs,
+  };
 }
 
 function takeEvents(buffer: string, consume: (event: string) => void): string {
@@ -175,23 +197,60 @@ function takeEvents(buffer: string, consume: (event: string) => void): string {
   }
 }
 
-function eventData(event: string): string | null {
+function readEvent(event: string): { name: string | null; data: string | null } {
+  let name: string | null = null;
   const data: string[] = [];
+  let sawData = false;
   for (const line of event.split("\n")) {
+    if (line.startsWith(":")) continue;
+    if (line.startsWith("event:")) {
+      const value = line.slice("event:".length);
+      name = (value.startsWith(" ") ? value.slice(1) : value).trim();
+      continue;
+    }
     if (!line.startsWith("data:")) continue;
+    sawData = true;
     const value = line.slice("data:".length);
     data.push(value.startsWith(" ") ? value.slice(1) : value);
   }
-  return data.length === 0 ? null : data.join("\n");
+  return { name, data: sawData ? data.join("\n") : null };
+}
+
+function streamErrorMessage(data: string | null): string {
+  if (data === null || data.trim() === "") return "xAI API stream error";
+  let detail: string;
+  try {
+    detail = errorText(JSON.parse(data));
+  } catch {
+    detail = data;
+  }
+  return formatStreamError(detail);
+}
+
+function formatStreamError(detail: string): string {
+  const trimmed = detail.trim().slice(0, 300);
+  return trimmed ? `xAI API stream error: ${trimmed}` : "xAI API stream error";
+}
+
+function errorText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value !== "object" || value === null) return "";
+  if ("error" in value && value.error != null) return errorText(value.error);
+  if ("message" in value && typeof value.message === "string") return value.message;
+  return JSON.stringify(value);
 }
 
 function applyChunk(chunk: unknown, state: StreamState, started: number): void {
   if (typeof chunk !== "object" || chunk === null) return;
+  if ("error" in chunk && chunk.error != null) {
+    throw new StreamError(formatStreamError(errorText(chunk.error)));
+  }
   const usage = readUsage(chunk);
   if (usage) state.usage = usage;
   if (!("choices" in chunk) || !Array.isArray(chunk.choices)) return;
   for (const choice of chunk.choices) {
     if (typeof choice !== "object" || choice === null) continue;
+    state.sawChoice = true;
     if ("finish_reason" in choice && typeof choice.finish_reason === "string") {
       state.finishReason = choice.finish_reason;
     }

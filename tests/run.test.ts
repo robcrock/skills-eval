@@ -1233,3 +1233,113 @@ test("a full-budget timeout is not retried and keeps its cause", async () => {
     globalThis.fetch = original;
   }
 });
+
+test("a mid-stream error is retried like a transport error", async () => {
+  const original = globalThis.fetch;
+  const task = firstTask();
+  const cases: Array<{ body: () => Response; message: string }> = [
+    {
+      body: () =>
+        sse([
+          { choices: [{ delta: { content: "partial" } }] },
+          { error: { message: "overloaded secret-key" } },
+        ]),
+      message: "xAI API stream error: overloaded [redacted]",
+    },
+    {
+      body: () =>
+        new Response('event: error\ndata: {"message":"unavailable"}\n\n', {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        }),
+      message: "xAI API stream error: unavailable",
+    },
+  ];
+  try {
+    for (const { body, message } of cases) {
+      let calls = 0;
+      const waits: number[] = [];
+      globalThis.fetch = async () => {
+        calls += 1;
+        return body();
+      };
+      const records = await runEval({
+        tasks: [task],
+        skills: skillMap([task]),
+        client: createXaiClient("secret-key"),
+        model: "grok-4.7",
+        trials: 1,
+        concurrency: 1,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+        random: () => 0,
+      });
+      expect({
+        message,
+        calls,
+        waits,
+        attempts: records.map((record) => record.attempts),
+      }).toEqual({
+        message,
+        calls: 8,
+        waits: [500, 1_000, 2_000, 500, 1_000, 2_000],
+        attempts: [4, 4],
+      });
+      expect(records.map((record) => record.error)).toEqual([message, message]);
+      expect(records.every((record) => record.output === "" && !record.passed)).toBe(true);
+      expect(JSON.stringify(records)).not.toContain("secret-key");
+      expect(JSON.stringify(records)).not.toContain("partial");
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a stream with no choices is an error and is not retried", async () => {
+  const original = globalThis.fetch;
+  const task = firstTask();
+  const bodies = [
+    () => sse(["[DONE]"]),
+    () =>
+      sse([
+        {
+          choices: [],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        },
+        "[DONE]",
+      ]),
+  ];
+  try {
+    for (const body of bodies) {
+      let calls = 0;
+      const waits: number[] = [];
+      globalThis.fetch = async () => {
+        calls += 1;
+        return body();
+      };
+      const records = await runEval({
+        tasks: [task],
+        skills: skillMap([task]),
+        client: createXaiClient("secret-key"),
+        model: "grok-4.7",
+        trials: 1,
+        concurrency: 1,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+        random: () => 0,
+      });
+      expect(calls).toBe(2);
+      expect(waits).toEqual([]);
+      expect(records.map((record) => record.attempts)).toEqual([1, 1]);
+      expect(records.map((record) => record.error)).toEqual([
+        "xAI API returned no completion",
+        "xAI API returned no completion",
+      ]);
+      expect(records.every((record) => record.output === "" && !record.passed)).toBe(true);
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});
