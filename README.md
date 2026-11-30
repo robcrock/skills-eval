@@ -68,6 +68,8 @@ graders:
 maxDurationMs: 250 # only when max-duration is listed
 ```
 
+Positive tasks map to a recipe or section in the skill.
+
 `should_trigger` defaults to true. Set it to false when the prompt is not an animation request and the skill should not change the result. `expected_checks` is optional. It lists the grader ids that apply to this task, and each id has to be one of that task's graders. An unknown id in `graders` or `expected_checks` fails when the task file is loaded. Omit `expected_checks` to score every grader.
 
 Graders in this repo, taken from the vendored `animate` skill:
