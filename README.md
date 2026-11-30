@@ -2,7 +2,7 @@
 
 Evaluate an agent skill by running each task through the xAI API twice: once with no skill (baseline) and once with the skill files as the system prompt. Everything else stays the same. Deterministic graders score the code blocks in the reply. The report shows the pass rate for each condition and the delta.
 
-A trial passes only when every grader that applies to that task passes. `expected_checks` names those graders. When it is omitted, every grader on the task applies. Raw JSONL is written under `results/` and is gitignored. Each row is one trial and includes `finishReason`, `usage` (`promptTokens`, `completionTokens`, `totalTokens`), `latencyMs`, `attempts`, and `error`. `usage` is null when the response has no token counts. If the model call throws, `error` is the message, that trial does not pass, and the run continues. The markdown report header records the model, trials per condition, concurrency, total attempts, and retries. The body has Positive and Negative sections, a per-grader breakdown, and counts of trials that returned no code or threw. Positive rows show each pass rate and the delta. Negative tasks set `should_trigger: false`. Their rows show the same pass rates and a no-regression verdict, which holds when the with-skill pass rate is at least the baseline. A grader row counts every trial, so its denominator matches the pass rate. When `expected_checks` is set, graders left off that list are omitted from the task's counts. An errored trial counts as a fail for each grader that applies. The last table lists the trials that returned no code or threw.
+A trial passes only when every grader that applies to that task passes. `expected_checks` names those graders. When it is omitted, every grader on the task applies. Raw JSONL is written under `results/` and is gitignored. Each row is one trial and includes `finishReason`, `usage` (`promptTokens`, `completionTokens`, `totalTokens`, `reasoningTokens`), `latencyMs`, `ttftMs`, `attempts`, and `error`. `usage` is null when the response has no token counts. `reasoningTokens` is null when usage omits `completion_tokens_details.reasoning_tokens`. `ttftMs` is the time until the first content delta, and null when the trial errors or the stream sends no content. If the model call throws, `error` is the message, that trial does not pass, and the run continues. The markdown report header records the model, trials per condition, concurrency, timeout, total attempts, and retries. The body has Positive and Negative sections, a per-grader breakdown, and counts of trials that returned no code or threw. Positive rows show each pass rate, the delta, and the mean reasoning tokens. Negative tasks set `should_trigger: false`. Their rows show the same pass rates, a no-regression verdict, and the mean reasoning tokens. The verdict holds when the with-skill pass rate is at least the baseline. A grader row counts every trial, so its denominator matches the pass rate. When `expected_checks` is set, graders left off that list are omitted from the task's counts. An errored trial counts as a fail for each grader that applies. The last table lists the trials that returned no code or threw.
 
 ## Run
 
@@ -19,11 +19,13 @@ vp run eval --trials 3 --concurrency 6 --model grok-4.7
 vp run eval --skill animate
 ```
 
-`--trials` defaults to 3. `--model` defaults to `grok-4.7`, or `XAI_MODEL` when that is set. `--concurrency` defaults to 6, or `EVAL_CONCURRENCY` when that is set; the flag wins when both are set. It is how many trials are in flight. `--concurrency 1` runs one trial at a time. `--skill` limits the run to one skill directory; omit it to run every task under `tasks/`.
+`--trials` defaults to 3. `--model` defaults to `grok-4.7`, or `XAI_MODEL` when that is set. `--concurrency` defaults to 6, or `EVAL_CONCURRENCY` when that is set; the flag wins when both are set. It is how many trials are in flight. `--concurrency 1` runs one trial at a time. `--timeout` is the request budget in milliseconds. It defaults to 1800000, or `EVAL_TIMEOUT_MS` when that is set; the flag wins when both are set. `--skill` limits the run to one skill directory; omit it to run every task under `tasks/`.
+
+The client streams the completion. Reasoning deltas are not graded. The reasoning column is the mean `reasoningTokens` for each condition, rounded, and `-` when a condition recorded none.
 
 Baseline and with-skill trials alternate in the queue, so a rate limit mid-run hits both conditions. JSONL rows and the markdown report stay in skill, task, condition, trial order. Stderr prints `12/90 done` as each trial finishes, and never prints the API key.
 
-A 429 or 5xx response, a network error, or a timeout is retried with exponential backoff and jitter, at most 4 attempts. The ceiling starts at 1s, doubles, and stops at 30s; the wait is between half of that and the ceiling. A `Retry-After` header replaces that wait. Any other failure, including any other 4xx, stops the retry. `attempts` is how many calls that trial made. A trial that still errors is recorded, and the run continues. Retries in the report are attempts past the first.
+A 429 or 5xx response, a network error, or a mid-stream error is retried with exponential backoff and jitter, at most 4 attempts. The ceiling starts at 1s, doubles, and stops at 30s; the wait is between half of that and the ceiling. A `Retry-After` header replaces that wait. A timeout at the full request budget is not retried. Any other failure, including any other 4xx, stops the retry. `attempts` is how many calls that trial made. A trial that still errors is recorded, and the run continues. Retries in the report are attempts past the first.
 
 Re-grade a saved JSONL with the current graders, without calling the API. A regrade header includes attempts and retries from the saved rows. Concurrency is recorded only on a live run:
 
@@ -40,7 +42,7 @@ vp test
 
 ## Latest results
 
-[`reports/animate-grok-4.7.md`](reports/animate-grok-4.7.md) is a real run: grok-4.7 on 2026-11-29, 3 trials per condition, concurrency 6.
+[`reports/animate-grok-4.7.md`](reports/animate-grok-4.7.md) is a real run: grok-4.7 on 2026-11-29, 15 animate tasks (10 positive, 5 negative), 3 trials per condition, concurrency 6, timeout 1800s.
 
 ## Layout
 

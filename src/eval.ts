@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createXaiClient, requireApiKey } from "./client.ts";
+import { createXaiClient, DEFAULT_TIMEOUT_MS, requireApiKey } from "./client.ts";
 import { loadSkill, loadTasks } from "./load.ts";
 import { renderReport, summarize } from "./report.ts";
 import { runEval } from "./run.ts";
@@ -50,6 +50,10 @@ async function main(): Promise<void> {
     arg("concurrency") ?? process.env.EVAL_CONCURRENCY ?? "6",
     "--concurrency",
   );
+  const timeoutMs = positiveInteger(
+    arg("timeout") ?? process.env.EVAL_TIMEOUT_MS ?? String(DEFAULT_TIMEOUT_MS),
+    "--timeout",
+  );
   const model = arg("model") ?? process.env.XAI_MODEL ?? "grok-4.7";
   const skillFilter = arg("skill");
   const apiKey = requireApiKey();
@@ -63,7 +67,7 @@ async function main(): Promise<void> {
   const records = await runEval({
     tasks,
     skills,
-    client: createXaiClient(apiKey),
+    client: createXaiClient(apiKey, { timeoutMs }),
     model,
     trials,
     concurrency,
@@ -72,7 +76,7 @@ async function main(): Promise<void> {
     },
   });
 
-  const markdown = renderReport(summarize(records), { model, trials, concurrency });
+  const markdown = renderReport(summarize(records), { model, trials, concurrency, timeoutMs });
   const dir = join(root, "results");
   mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replaceAll(":", "-");

@@ -14,7 +14,8 @@ function completion(content: string): Completion {
   return {
     content,
     finishReason: "stop",
-    usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+    usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2, reasoningTokens: null },
+    ttftMs: null,
   };
 }
 

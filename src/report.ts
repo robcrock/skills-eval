@@ -9,6 +9,8 @@ export type ReportRow = {
   withSkillPassed: number;
   withSkillTotal: number;
   shouldTrigger: boolean;
+  baselineReasoning: number | null;
+  withSkillReasoning: number | null;
 };
 
 export type GraderRow = {
@@ -37,8 +39,22 @@ export type Summary = {
   retries: number;
 };
 
+type RowAcc = {
+  skill: string;
+  task: string;
+  baselinePassed: number;
+  baselineTotal: number;
+  withSkillPassed: number;
+  withSkillTotal: number;
+  shouldTrigger: boolean;
+  baselineReasoningSum: number;
+  baselineReasoningCount: number;
+  withSkillReasoningSum: number;
+  withSkillReasoningCount: number;
+};
+
 export function summarize(records: TrialRecord[]): Summary {
-  const rows = new Map<string, ReportRow>();
+  const rows = new Map<string, RowAcc>();
   const graders = new Map<string, GraderRow>();
   const unscored = new Map<string, UnscoredRow>();
   let attempts = 0;
@@ -54,6 +70,10 @@ export function summarize(records: TrialRecord[]): Summary {
       withSkillPassed: 0,
       withSkillTotal: 0,
       shouldTrigger: record.shouldTrigger,
+      baselineReasoningSum: 0,
+      baselineReasoningCount: 0,
+      withSkillReasoningSum: 0,
+      withSkillReasoningCount: 0,
     };
     if (record.condition === "baseline") {
       row.baselineTotal += 1;
@@ -61,6 +81,16 @@ export function summarize(records: TrialRecord[]): Summary {
     } else {
       row.withSkillTotal += 1;
       if (record.passed) row.withSkillPassed += 1;
+    }
+    const reasoning = record.usage?.reasoningTokens;
+    if (typeof reasoning === "number") {
+      if (record.condition === "baseline") {
+        row.baselineReasoningSum += reasoning;
+        row.baselineReasoningCount += 1;
+      } else {
+        row.withSkillReasoningSum += reasoning;
+        row.withSkillReasoningCount += 1;
+      }
     }
     rows.set(key, row);
 
@@ -102,12 +132,26 @@ export function summarize(records: TrialRecord[]): Summary {
   }
 
   return {
-    rows: [...rows.values()],
+    rows: [...rows.values()].map((row) => ({
+      skill: row.skill,
+      task: row.task,
+      baselinePassed: row.baselinePassed,
+      baselineTotal: row.baselineTotal,
+      withSkillPassed: row.withSkillPassed,
+      withSkillTotal: row.withSkillTotal,
+      shouldTrigger: row.shouldTrigger,
+      baselineReasoning: mean(row.baselineReasoningSum, row.baselineReasoningCount),
+      withSkillReasoning: mean(row.withSkillReasoningSum, row.withSkillReasoningCount),
+    })),
     graders: [...graders.values()],
     unscored: [...unscored.values()],
     attempts,
     retries: attempts - records.length,
   };
+}
+
+function mean(sum: number, count: number): number | null {
+  return count === 0 ? null : Math.round(sum / count);
 }
 
 function percent(passed: number, total: number): number {
@@ -118,12 +162,13 @@ function taskTable(rows: readonly ReportRow[], mode: "delta" | "verdict"): strin
   if (rows.length === 0) return ["None."];
   const last = mode === "delta" ? "Delta" : "Verdict";
   const lines = [
-    `| Skill | Task | Baseline pass rate | With-skill pass rate | ${last} |`,
-    "| --- | --- | --- | --- | --- |",
+    `| Skill | Task | Baseline pass rate | With-skill pass rate | ${last} | Reasoning (base / skill) |`,
+    "| --- | --- | --- | --- | --- | --- |",
   ];
   for (const row of rows) {
+    const tail = mode === "delta" ? delta(row) : verdict(row);
     lines.push(
-      `| ${row.skill} | ${row.task} | ${cell(row.baselinePassed, row.baselineTotal)} | ${cell(row.withSkillPassed, row.withSkillTotal)} | ${mode === "delta" ? delta(row) : verdict(row)} |`,
+      `| ${row.skill} | ${row.task} | ${cell(row.baselinePassed, row.baselineTotal)} | ${cell(row.withSkillPassed, row.withSkillTotal)} | ${tail} | ${count(row.baselineReasoning)} / ${count(row.withSkillReasoning)} |`,
     );
   }
   return lines;
@@ -147,14 +192,19 @@ function cell(passed: number, total: number): string {
   return `${passed}/${total} (${percent(passed, total)}%)`;
 }
 
+function count(value: number | null): string {
+  return value === null ? "-" : String(value);
+}
+
 export function renderReport(
   summary: Summary,
-  meta: { model: string; trials: number; concurrency?: number },
+  meta: { model: string; trials: number; concurrency?: number; timeoutMs?: number },
 ): string {
   const header = [
     `Model: \`${meta.model}\``,
     `Trials per condition: ${meta.trials}`,
     ...(meta.concurrency === undefined ? [] : [`Concurrency: ${meta.concurrency}`]),
+    ...(meta.timeoutMs === undefined ? [] : [`Timeout: ${meta.timeoutMs}ms`]),
     `Attempts: ${summary.attempts}`,
     `Retries: ${summary.retries}`,
   ];
