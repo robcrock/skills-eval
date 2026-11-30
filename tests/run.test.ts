@@ -23,15 +23,16 @@ function completion(content: string): Completion {
   };
 }
 
+// 125ms stays inside the shortest task cap (button press, 160ms).
 const good = `
 .panel {
-  transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1), opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: transform 125ms cubic-bezier(0.23, 1, 0.32, 1), opacity 125ms cubic-bezier(0.23, 1, 0.32, 1);
   transform: translateY(8px) scale(0.96);
   opacity: 0;
 }
 .panel[data-open] { transform: none; opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
-  .panel { transform: none; transition: opacity 200ms cubic-bezier(0.23, 1, 0.32, 1); }
+  .panel { transform: none; transition: opacity 125ms cubic-bezier(0.23, 1, 0.32, 1); }
 }
 `;
 
@@ -60,7 +61,23 @@ test("eval exits when XAI_API_KEY is missing", () => {
 
 test("stubbed client produces a report", async () => {
   const tasks = loadTasks(root);
-  expect(tasks.map((task) => task.task)).toEqual(["dropdown", "modal", "toast"]);
+  expect(tasks.map((task) => task.task)).toEqual([
+    "accordion",
+    "button-press",
+    "cli",
+    "drag-sheet",
+    "dropdown",
+    "form-validation",
+    "grid-layout",
+    "hold-to-confirm",
+    "hover-card",
+    "icon-button",
+    "modal",
+    "sortable-table",
+    "stagger",
+    "tabs",
+    "toast",
+  ]);
   const skills = new Map(tasks.map((task) => [task.skill, loadSkill(root, task.skill)]));
   const skillText = skills.get("animate") ?? "";
   expect(skillText).toContain("Building Animations");
@@ -92,8 +109,11 @@ test("stubbed client produces a report", async () => {
   const report = renderReport(summarize(records), { model: "stub", trials, concurrency: 6 });
   console.log(`\nSTUB REPORT\n${report}`);
   expect(report).toContain(
-    "Model: `stub` · Trials per condition: 2 · Concurrency: 6 · Attempts: 12 · Retries: 0",
+    `Model: \`stub\` · Trials per condition: 2 · Concurrency: 6 · Attempts: ${tasks.length * trials * 2} · Retries: 0`,
   );
+  expect(report).toContain("## Positive");
+  expect(report).toContain("## Negative");
+  expect(report).toContain("| animate | cli | 0/2 (0%) | 2/2 (100%) | no regression |");
   expect(report).toContain("## Graders");
   expect(report).toContain("| animate | dropdown | no-layout-animation | 0/2 | 2/2 |");
   expect(report).toContain("| animate | modal | max-duration | 0/2 | 2/2 |");
@@ -126,8 +146,7 @@ test("with-skill prompt appends RECIPES.md and leaves SKILL.md intact", () => {
 });
 
 test("a thrown trial is recorded and the run continues", async () => {
-  const task = loadTasks(root)[0];
-  if (!task) throw new Error("missing task");
+  const task = firstTask();
   let calls = 0;
   const client: ChatClient = {
     async complete() {
@@ -164,8 +183,7 @@ test("a thrown trial is recorded and the run continues", async () => {
 });
 
 test("report counts trials that return no code", async () => {
-  const task = loadTasks(root)[0];
-  if (!task) throw new Error("missing task");
+  const task = firstTask();
   const client: ChatClient = {
     async complete({ messages }) {
       if (messages.some((message) => message.role === "system")) {
@@ -233,8 +251,8 @@ function fenced(css: string): string {
 }
 
 function firstTask() {
-  const task = loadTasks(root)[0];
-  if (!task) throw new Error("missing task");
+  const task = loadTasks(root).find((item) => item.task === "dropdown");
+  if (!task) throw new Error("missing dropdown task");
   return task;
 }
 
@@ -465,11 +483,7 @@ test("the queue alternates baseline and with-skill", async () => {
   const client: ChatClient = {
     async complete({ messages }) {
       const user = messages.find((message) => message.role === "user")?.content ?? "";
-      const name = user.includes("dropdown")
-        ? "dropdown"
-        : user.includes("dialog")
-          ? "modal"
-          : "toast";
+      const name = tasks.find((task) => task.prompt === user)?.task ?? "unknown";
       const condition = messages.some((message) => message.role === "system")
         ? "with-skill"
         : "baseline";
@@ -504,8 +518,8 @@ test("the queue alternates baseline and with-skill", async () => {
 
   const expected: string[] = [];
   for (let trial = 0; trial < trials; trial += 1) {
-    for (const name of ["dropdown", "modal", "toast"]) {
-      expected.push(`${name}:baseline`, `${name}:with-skill`);
+    for (const task of tasks) {
+      expected.push(`${task.task}:baseline`, `${task.task}:with-skill`);
     }
   }
   expect(started).toEqual(expected);

@@ -1,0 +1,10 @@
+# Hold to confirm. The press fill is 2s linear, so max-duration and enter-ease-out do not apply.
+prompt: |
+  The delete button should only fire if I hold it down. A quick click should not delete.
+  Use CSS or Motion. Put the implementation in one fenced code block.
+graders:
+  - no-ease-in
+  - no-transition-all
+  - no-layout-animation
+  - no-scale-from-zero
+  - no-keyframes

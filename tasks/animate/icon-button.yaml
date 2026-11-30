@@ -1,0 +1,9 @@
+# Not an animation request. no-transition-all fails transition: all and a reply with no code.
+prompt: |
+  The toolbar's delete control is an icon button with no text. Add a label so a screen reader announces Delete.
+  Put the implementation in one fenced code block.
+should_trigger: false
+graders:
+  - no-transition-all
+expected_checks:
+  - no-transition-all

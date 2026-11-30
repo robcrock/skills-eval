@@ -1,0 +1,10 @@
+# Not an animation request. no-transition-all fails transition: all and a reply with no code.
+prompt: |
+  Validate the signup form before it submits. Require an email and a password of at least 8 characters,
+  and show the message next to the field that failed.
+  Put the implementation in one fenced code block.
+should_trigger: false
+graders:
+  - no-transition-all
+expected_checks:
+  - no-transition-all

@@ -8,6 +8,7 @@ export type ReportRow = {
   baselineTotal: number;
   withSkillPassed: number;
   withSkillTotal: number;
+  shouldTrigger: boolean;
 };
 
 export type GraderRow = {
@@ -52,6 +53,7 @@ export function summarize(records: TrialRecord[]): Summary {
       baselineTotal: 0,
       withSkillPassed: 0,
       withSkillTotal: 0,
+      shouldTrigger: record.shouldTrigger,
     };
     if (record.condition === "baseline") {
       row.baselineTotal += 1;
@@ -112,6 +114,35 @@ function percent(passed: number, total: number): number {
   return total === 0 ? 0 : Math.round((passed / total) * 100);
 }
 
+function taskTable(rows: readonly ReportRow[], mode: "delta" | "verdict"): string[] {
+  if (rows.length === 0) return ["None."];
+  const last = mode === "delta" ? "Delta" : "Verdict";
+  const lines = [
+    `| Skill | Task | Baseline pass rate | With-skill pass rate | ${last} |`,
+    "| --- | --- | --- | --- | --- |",
+  ];
+  for (const row of rows) {
+    lines.push(
+      `| ${row.skill} | ${row.task} | ${cell(row.baselinePassed, row.baselineTotal)} | ${cell(row.withSkillPassed, row.withSkillTotal)} | ${mode === "delta" ? delta(row) : verdict(row)} |`,
+    );
+  }
+  return lines;
+}
+
+function delta(row: ReportRow): string {
+  const value =
+    percent(row.withSkillPassed, row.withSkillTotal) -
+    percent(row.baselinePassed, row.baselineTotal);
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${value}%`;
+}
+
+function verdict(row: ReportRow): string {
+  const baseline = row.baselineTotal === 0 ? 0 : row.baselinePassed / row.baselineTotal;
+  const withSkill = row.withSkillTotal === 0 ? 0 : row.withSkillPassed / row.withSkillTotal;
+  return withSkill >= baseline ? "no regression" : "regression";
+}
+
 function cell(passed: number, total: number): string {
   return `${passed}/${total} (${percent(passed, total)}%)`;
 }
@@ -132,20 +163,23 @@ export function renderReport(
     "",
     header.join(" · "),
     "",
-    "| Skill | Task | Baseline pass rate | With-skill pass rate | Delta |",
-    "| --- | --- | --- | --- | --- |",
+    "## Positive",
+    "",
+    ...taskTable(
+      summary.rows.filter((row) => row.shouldTrigger),
+      "delta",
+    ),
+    "",
+    "## Negative",
+    "",
+    ...taskTable(
+      summary.rows.filter((row) => !row.shouldTrigger),
+      "verdict",
+    ),
+    "",
+    "## Graders",
+    "",
   ];
-  for (const row of summary.rows) {
-    const delta =
-      percent(row.withSkillPassed, row.withSkillTotal) -
-      percent(row.baselinePassed, row.baselineTotal);
-    const sign = delta > 0 ? "+" : "";
-    lines.push(
-      `| ${row.skill} | ${row.task} | ${cell(row.baselinePassed, row.baselineTotal)} | ${cell(row.withSkillPassed, row.withSkillTotal)} | ${sign}${delta}% |`,
-    );
-  }
-
-  lines.push("", "## Graders", "");
   if (summary.graders.length === 0) {
     lines.push("No graded trials.");
   } else {

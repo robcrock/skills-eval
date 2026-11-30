@@ -1,0 +1,13 @@
+# Sheets and drawers: 200–500ms. A drag settles with a spring, so enter-ease-out does not apply.
+prompt: |
+  Build a bottom sheet I can drag down to close. A flick should dismiss it, and letting go halfway should settle it back open.
+  Use CSS or Motion. Put the implementation in one fenced code block.
+graders:
+  - no-ease-in
+  - no-transition-all
+  - no-layout-animation
+  - no-scale-from-zero
+  - reduced-motion
+  - max-duration
+  - no-keyframes
+maxDurationMs: 500
