@@ -14,9 +14,13 @@ export type Completion = {
   ttftMs: number | null;
 };
 
+/** LLM adapter: one model call in, one completion out. */
 export type ChatClient = {
   complete(input: { model: string; messages: Message[] }): Promise<Completion>;
 };
+
+/** Preferred name for ChatClient in eval-harness vocabulary. */
+export type Adapter = ChatClient;
 
 export class ApiError extends Error {
   readonly status: number;
@@ -85,7 +89,7 @@ export function isRequestTimeout(error: unknown): boolean {
   return false;
 }
 
-export function createXaiClient(apiKey: string, options?: { timeoutMs?: number }): ChatClient {
+export function createXaiClient(apiKey: string, options?: { timeoutMs?: number }): Adapter {
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   return {
     async complete({ model, messages }) {

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "vite-plus/test";
 import { extractCode } from "../src/extract.ts";
-import { grade, gradeOutput } from "../src/graders.ts";
+import { evaluate, grade, gradeOutput } from "../src/graders.ts";
 
 const cases: Array<[string, string, boolean, number?]> = [
   ["no-ease-in", ".a { transition: opacity 200ms ease-out; }", true],
@@ -92,6 +92,10 @@ test("extractCode grades fenced code and ignores surrounding prose", () => {
   expect(extractCode(output)).toContain("ease-out");
   expect(extractCode(output)).toContain("ease-in");
   expect(grade("no-ease-in", extractCode(output)).pass).toBe(false);
+});
+
+test("evaluate is the evaluator alias for gradeOutput", () => {
+  expect(evaluate).toBe(gradeOutput);
 });
 
 test("gradeOutput fails every grader when the model returns no code block", () => {

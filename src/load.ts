@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { taskSchema } from "./schema.ts";
 
+/** One task in a dataset: prompt plus the graders that score the reply. */
 export type LoadedTask = {
   skill: string;
   task: string;
@@ -12,6 +13,9 @@ export type LoadedTask = {
   expectedChecks?: string[];
   maxDurationMs?: number;
 };
+
+/** The set of tasks under `tasks/` (or one skill). */
+export type Dataset = LoadedTask[];
 
 /** Graders that count for this task. Omitting expectedChecks scores every grader. */
 export function applicableGraders(task: Pick<LoadedTask, "graders" | "expectedChecks">): string[] {
@@ -41,7 +45,8 @@ function readTask(file: string, skill: string, task: string): LoadedTask {
   };
 }
 
-export function loadTasks(root: string, skillFilter?: string): LoadedTask[] {
+/** Load a dataset from `tasks/`, optionally limited to one skill directory. */
+export function loadTasks(root: string, skillFilter?: string): Dataset {
   const tasksRoot = join(root, "tasks");
   let skills: string[];
   if (skillFilter) {
