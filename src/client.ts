@@ -292,15 +292,18 @@ function errorText(value: unknown): string {
   return "";
 }
 
-function readUsage(usage: LanguageModelUsage): TokenUsage | null {
+export function readUsage(
+  usage: Pick<LanguageModelUsage, "inputTokens" | "outputTokens" | "totalTokens"> & {
+    outputTokenDetails?: Pick<LanguageModelUsage["outputTokenDetails"], "reasoningTokens"> | null;
+  },
+): TokenUsage | null {
   const { inputTokens, outputTokens, totalTokens } = usage;
   if (inputTokens == null || outputTokens == null || totalTokens == null) return null;
-  const reasoning = usage.outputTokenDetails.reasoningTokens;
   return {
     promptTokens: inputTokens,
     completionTokens: outputTokens,
     totalTokens,
-    reasoningTokens: reasoning ?? null,
+    reasoningTokens: usage.outputTokenDetails?.reasoningTokens ?? null,
   };
 }
 

@@ -7,6 +7,7 @@ import {
   TimeoutError,
   canonicalModel,
   createClient,
+  readUsage,
   resolveModel,
 } from "../src/client.ts";
 import { loadSkill, loadTasks } from "../src/load.ts";
@@ -156,6 +157,21 @@ test("client concatenates text deltas, records reasoning tokens, and measures tt
   });
   expect(result.ttftMs).toBeGreaterThanOrEqual(90);
   expect(result.ttftMs).toBeLessThan(elapsed - 40);
+});
+
+test("missing output token details leaves reasoning tokens null", () => {
+  expect(
+    readUsage({
+      inputTokens: 3,
+      outputTokens: 4,
+      totalTokens: 7,
+    }),
+  ).toEqual({
+    promptTokens: 3,
+    completionTokens: 4,
+    totalTokens: 7,
+    reasoningTokens: null,
+  });
 });
 
 test("client leaves usage empty when token counts are missing", async () => {
