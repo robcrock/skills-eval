@@ -1,3 +1,12 @@
+import { createXai } from "@ai-sdk/xai";
+import {
+  APICallError,
+  NoOutputGeneratedError,
+  streamText,
+  type LanguageModel,
+  type LanguageModelUsage,
+} from "ai";
+
 export type Message = { role: "system" | "user"; content: string };
 
 export type TokenUsage = {
@@ -27,7 +36,7 @@ export class ApiError extends Error {
   readonly retryAfterMs: number | null;
 
   constructor(status: number, detail: string, retryAfterMs: number | null) {
-    super(`xAI API request failed (${status}): ${detail}`);
+    super(`API request failed (${status}): ${detail}`);
     this.name = "ApiError";
     this.status = status;
     this.retryAfterMs = retryAfterMs;
@@ -50,7 +59,13 @@ export class StreamError extends Error {
 
 export const DEFAULT_TIMEOUT_MS = 1_800_000;
 
-const XAI_URL = "https://api.x.ai/v1/chat/completions";
+const DEFAULT_PROVIDER = "xai";
+
+// One entry per provider. Each entry reads its own API key. Adding anthropic
+// or openai is a new function here; nothing else in the client changes.
+const providers: Record<string, (modelId: string, env: NodeJS.ProcessEnv) => LanguageModel> = {
+  xai: (modelId, env) => createXai({ apiKey: requireApiKey(env) })(modelId),
+};
 
 export function requireApiKey(env: NodeJS.ProcessEnv = process.env): string {
   const key = env.XAI_API_KEY;
@@ -62,22 +77,74 @@ export function requireApiKey(env: NodeJS.ProcessEnv = process.env): string {
   return key;
 }
 
-function redact(text: string, secret: string): string {
-  return secret ? text.split(secret).join("[redacted]") : text;
+export function canonicalModel(spec: string): string {
+  const { provider, id } = parseModel(spec);
+  assertKnownProvider(provider);
+  return `${provider}:${id}`;
 }
 
-function parseRetryAfter(headers: Headers): number | null {
-  const raw = headers.get("retry-after")?.trim();
-  if (!raw) return null;
-  if (/^\d+(\.\d+)?$/.test(raw)) return Math.round(Number(raw) * 1000);
-  const when = Date.parse(raw);
-  if (Number.isNaN(when)) return null;
-  return Math.max(0, when - Date.now());
+export function resolveModel(spec: string, env: NodeJS.ProcessEnv = process.env): LanguageModel {
+  const { provider, id } = parseModel(spec);
+  const create = providers[provider];
+  if (!create) throw unknownProvider(provider);
+  return create(id, env);
+}
+
+export function createClient(options?: {
+  timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+  /** Tests inject a mock language model. The default resolves --model. */
+  resolveModel?: (spec: string) => LanguageModel;
+}): Adapter {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const env = options?.env ?? process.env;
+  const resolve = options?.resolveModel ?? ((spec: string) => resolveModel(spec, env));
+  return {
+    async complete({ model, messages }) {
+      return complete(resolve(model), messages, {
+        timeoutMs,
+        apiKey: env.XAI_API_KEY ?? "",
+      });
+    },
+  };
+}
+
+function parseModel(spec: string): { provider: string; id: string } {
+  const separator = spec.indexOf(":");
+  if (separator === -1) {
+    if (spec.length === 0) throw invalidModel(spec);
+    return { provider: DEFAULT_PROVIDER, id: spec };
+  }
+  const provider = spec.slice(0, separator);
+  const id = spec.slice(separator + 1);
+  if (provider.length === 0 || id.length === 0) throw invalidModel(spec);
+  return { provider, id };
+}
+
+function assertKnownProvider(provider: string): void {
+  if (Object.hasOwn(providers, provider)) return;
+  throw unknownProvider(provider);
+}
+
+function unknownProvider(provider: string): Error {
+  const known = Object.keys(providers).join(", ");
+  return new Error(`Unknown model provider "${provider}". Known providers: ${known}.`);
+}
+
+function invalidModel(spec: string): Error {
+  const shown = spec.length === 0 ? "(empty)" : spec;
+  return new Error(`Invalid model "${shown}". Expected provider:id, for example xai:grok-4.7.`);
+}
+
+function isFetchFailure(error: unknown): error is TypeError {
+  return (
+    error instanceof TypeError &&
+    (error.message === "fetch failed" || error.message.toLowerCase() === "failed to fetch")
+  );
 }
 
 // True when this error, or one of its causes, is the client aborting at the
-// request budget. Node fetch reports that as TypeError("fetch failed") with
-// a TimeoutError cause, or as the TimeoutError itself.
+// request budget. AbortSignal.timeout() rejects with a TimeoutError.
 export function isRequestTimeout(error: unknown): boolean {
   const seen = new Set<unknown>();
   let current: unknown = error;
@@ -89,220 +156,174 @@ export function isRequestTimeout(error: unknown): boolean {
   return false;
 }
 
-export function createXaiClient(apiKey: string, options?: { timeoutMs?: number }): Adapter {
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  return {
-    async complete({ model, messages }) {
-      const started = performance.now();
-      try {
-        const response = await fetch(XAI_URL, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            model,
-            messages,
-            stream: true,
-            stream_options: { include_usage: true },
-          }),
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        if (!response.ok) {
-          const retryAfterMs = parseRetryAfter(response.headers);
-          const detail = redact((await response.text()).slice(0, 300), apiKey);
-          throw new ApiError(response.status, detail, retryAfterMs);
-        }
-        return await readStream(response, started);
-      } catch (error) {
-        if (error instanceof ApiError) throw error;
-        if (error instanceof StreamError) {
-          const message = redact(error.message, apiKey);
-          throw message === error.message ? error : new StreamError(message, { cause: error });
-        }
-        if (isRequestTimeout(error)) {
-          throw new TimeoutError(redact(`xAI request timed out after ${timeoutMs}ms`, apiKey), {
-            cause: error,
-          });
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(redact(message, apiKey), { cause: error });
+async function complete(
+  model: LanguageModel,
+  messages: readonly Message[],
+  options: { timeoutMs: number; apiKey: string },
+): Promise<Completion> {
+  const started = performance.now();
+  // The runner owns retries. streamText retries twice unless this is 0.
+  const abortSignal = AbortSignal.timeout(options.timeoutMs);
+  const system = messages
+    .filter((message) => message.role === "system")
+    .map((message) => message.content)
+    .join("\n\n");
+  const prompt = messages
+    .filter((message) => message.role === "user")
+    .map((message) => message.content)
+    .join("\n\n");
+
+  let result: ReturnType<typeof streamText>;
+  try {
+    result = streamText({
+      model,
+      ...(system.length > 0 ? { system } : {}),
+      prompt,
+      maxRetries: 0,
+      abortSignal,
+      // The default prints the raw provider error, which can include the API key.
+      onError: () => undefined,
+    });
+  } catch (error) {
+    throw mapError(error, abortSignal, options, "throw");
+  }
+
+  let content = "";
+  let ttftMs: number | null = null;
+  let finishReason: string | null = null;
+  let usage: TokenUsage | null = null;
+  let failure: Error | undefined;
+
+  try {
+    for await (const part of result.fullStream) {
+      if (part.type === "text-delta") {
+        if (part.text.length === 0) continue;
+        if (ttftMs === null) ttftMs = Math.round(performance.now() - started);
+        content += part.text;
+        continue;
       }
+      if (part.type === "error") {
+        failure = mapError(part.error, abortSignal, options, "stream");
+        break;
+      }
+      if (part.type === "abort") {
+        failure = timeoutFailure(abortSignal, options, part.reason);
+        break;
+      }
+      if (part.type === "finish") {
+        finishReason = part.finishReason;
+        usage = readUsage(part.totalUsage);
+      }
+    }
+  } catch (error) {
+    // Cancelling the stream after an error part can itself throw. Keep the
+    // provider failure; that is what the runner should classify.
+    failure ??= mapError(error, abortSignal, options, "throw");
+  }
+
+  if (failure) throw failure;
+  if (content.length === 0) throw new Error(redact("model returned no text", options.apiKey));
+  return { content, finishReason, usage, ttftMs };
+}
+
+function mapError(
+  error: unknown,
+  abortSignal: AbortSignal,
+  options: { timeoutMs: number; apiKey: string },
+  source: "stream" | "throw",
+): Error {
+  if (abortSignal.aborted || isRequestTimeout(error)) {
+    return timeoutFailure(abortSignal, options, error);
+  }
+  if (APICallError.isInstance(error)) {
+    if (error.statusCode != null) {
+      const detail = error.responseBody?.trim() || error.message;
+      return new ApiError(
+        error.statusCode,
+        clip(detail, options.apiKey),
+        retryAfterMs(error.responseHeaders),
+      );
+    }
+    // A dropped connection has no status. provider-utils still marks it retryable.
+    // The runner treats TypeError("fetch failed") in the cause chain as transport.
+    if (error.isRetryable) {
+      return new Error(clip(error.message, options.apiKey), {
+        cause: new TypeError("fetch failed", { cause: error }),
+      });
+    }
+  }
+  if (NoOutputGeneratedError.isInstance(error)) {
+    return new Error(clip(error.message, options.apiKey), { cause: error });
+  }
+  // Node fetch rejects a dropped connection as TypeError("fetch failed").
+  // The runner retries that shape, including when the SDK surfaces it as an error part.
+  if (isFetchFailure(error)) {
+    return new Error(clip(error.message, options.apiKey), { cause: error });
+  }
+  if (source === "stream") {
+    return new StreamError(streamErrorMessage(error, options.apiKey), { cause: error });
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(clip(message, options.apiKey), { cause: error });
+}
+
+function timeoutFailure(
+  abortSignal: AbortSignal,
+  options: { timeoutMs: number; apiKey: string },
+  cause: unknown,
+): TimeoutError {
+  return new TimeoutError(
+    redact(`request timed out after ${options.timeoutMs}ms`, options.apiKey),
+    {
+      cause: abortSignal.reason ?? cause,
     },
-  };
+  );
 }
 
-type StreamState = {
-  content: string;
-  finishReason: string | null;
-  usage: TokenUsage | null;
-  ttftMs: number | null;
-  sawChoice: boolean;
-};
-
-async function readStream(response: Response, started: number): Promise<Completion> {
-  const body = response.body;
-  if (!body) throw new Error("xAI API returned an empty stream");
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  const state: StreamState = {
-    content: "",
-    finishReason: null,
-    usage: null,
-    ttftMs: null,
-    sawChoice: false,
-  };
-  let buffer = "";
-
-  const consume = (event: string): void => {
-    const fields = readEvent(event);
-    if (fields.name === "error") throw new StreamError(streamErrorMessage(fields.data));
-    if (fields.data === null) return;
-    const trimmed = fields.data.trim();
-    if (!trimmed || trimmed === "[DONE]") return;
-    let chunk: unknown;
-    try {
-      chunk = JSON.parse(trimmed);
-    } catch {
-      throw new Error("xAI API returned malformed stream data");
-    }
-    applyChunk(chunk, state, started);
-  };
-
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer = takeEvents(buffer + decoder.decode(value, { stream: true }), consume);
-    }
-    buffer += decoder.decode();
-    if (buffer.trim()) consume(buffer.replaceAll("\r\n", "\n"));
-  } finally {
-    await reader.cancel().catch(() => undefined);
-  }
-
-  if (!state.sawChoice) throw new Error("xAI API returned no completion");
-  return {
-    content: state.content,
-    finishReason: state.finishReason,
-    usage: state.usage,
-    ttftMs: state.ttftMs,
-  };
-}
-
-function takeEvents(buffer: string, consume: (event: string) => void): string {
-  let rest = buffer.replaceAll("\r\n", "\n");
-  for (;;) {
-    const split = rest.indexOf("\n\n");
-    if (split === -1) return rest;
-    consume(rest.slice(0, split));
-    rest = rest.slice(split + 2);
-  }
-}
-
-function readEvent(event: string): { name: string | null; data: string | null } {
-  let name: string | null = null;
-  const data: string[] = [];
-  let sawData = false;
-  for (const line of event.split("\n")) {
-    if (line.startsWith(":")) continue;
-    if (line.startsWith("event:")) {
-      const value = line.slice("event:".length);
-      name = (value.startsWith(" ") ? value.slice(1) : value).trim();
-      continue;
-    }
-    if (!line.startsWith("data:")) continue;
-    sawData = true;
-    const value = line.slice("data:".length);
-    data.push(value.startsWith(" ") ? value.slice(1) : value);
-  }
-  return { name, data: sawData ? data.join("\n") : null };
-}
-
-function streamErrorMessage(data: string | null): string {
-  if (data === null || data.trim() === "") return "xAI API stream error";
-  let detail: string;
-  try {
-    detail = errorText(JSON.parse(data));
-  } catch {
-    detail = data;
-  }
-  return formatStreamError(detail);
-}
-
-function formatStreamError(detail: string): string {
-  const trimmed = detail.trim().slice(0, 300);
-  return trimmed ? `xAI API stream error: ${trimmed}` : "xAI API stream error";
+function streamErrorMessage(error: unknown, apiKey: string): string {
+  const detail = clip(error instanceof Error ? error.message : errorText(error), apiKey);
+  return detail.length > 0 ? `stream error: ${detail}` : "stream error";
 }
 
 function errorText(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value !== "object" || value === null) return "";
-  if ("error" in value && value.error != null) return errorText(value.error);
   if ("message" in value && typeof value.message === "string") return value.message;
-  return JSON.stringify(value);
+  return "";
 }
 
-function applyChunk(chunk: unknown, state: StreamState, started: number): void {
-  if (typeof chunk !== "object" || chunk === null) return;
-  if ("error" in chunk && chunk.error != null) {
-    throw new StreamError(formatStreamError(errorText(chunk.error)));
-  }
-  const usage = readUsage(chunk);
-  if (usage) state.usage = usage;
-  if (!("choices" in chunk) || !Array.isArray(chunk.choices)) return;
-  for (const choice of chunk.choices) {
-    if (typeof choice !== "object" || choice === null) continue;
-    state.sawChoice = true;
-    if ("finish_reason" in choice && typeof choice.finish_reason === "string") {
-      state.finishReason = choice.finish_reason;
-    }
-    if (!("delta" in choice)) continue;
-    const delta = choice.delta;
-    if (typeof delta !== "object" || delta === null || !("content" in delta)) continue;
-    if (typeof delta.content !== "string" || delta.content.length === 0) continue;
-    if (state.ttftMs === null) state.ttftMs = Math.round(performance.now() - started);
-    state.content += delta.content;
-  }
-}
-
-function readUsage(body: object): TokenUsage | null {
-  if (!("usage" in body)) return null;
-  const usage = body.usage;
-  if (typeof usage !== "object" || usage === null) return null;
-  if (
-    !("prompt_tokens" in usage) ||
-    !("completion_tokens" in usage) ||
-    !("total_tokens" in usage)
-  ) {
-    return null;
-  }
-  const {
-    prompt_tokens: promptTokens,
-    completion_tokens: completionTokens,
-    total_tokens: totalTokens,
-  } = usage;
-  if (
-    typeof promptTokens !== "number" ||
-    typeof completionTokens !== "number" ||
-    typeof totalTokens !== "number"
-  ) {
-    return null;
-  }
+function readUsage(usage: LanguageModelUsage): TokenUsage | null {
+  const { inputTokens, outputTokens, totalTokens } = usage;
+  if (inputTokens == null || outputTokens == null || totalTokens == null) return null;
+  const reasoning = usage.outputTokenDetails.reasoningTokens;
   return {
-    promptTokens,
-    completionTokens,
+    promptTokens: inputTokens,
+    completionTokens: outputTokens,
     totalTokens,
-    reasoningTokens: readReasoningTokens(usage),
+    reasoningTokens: reasoning ?? null,
   };
 }
 
-function readReasoningTokens(usage: object): number | null {
-  if (!("completion_tokens_details" in usage)) return null;
-  const details = usage.completion_tokens_details;
-  if (typeof details !== "object" || details === null || !("reasoning_tokens" in details)) {
-    return null;
-  }
-  return typeof details.reasoning_tokens === "number" ? details.reasoning_tokens : null;
+function retryAfterMs(headers: Record<string, string> | undefined): number | null {
+  if (!headers) return null;
+  const found = Object.entries(headers).find(([name]) => name.toLowerCase() === "retry-after");
+  return parseRetryAfter(found?.[1]);
+}
+
+function parseRetryAfter(raw: string | undefined): number | null {
+  const value = raw?.trim();
+  if (!value) return null;
+  if (/^\d+(\.\d+)?$/.test(value)) return Math.round(Number(value) * 1000);
+  const when = Date.parse(value);
+  if (Number.isNaN(when)) return null;
+  return Math.max(0, when - Date.now());
+}
+
+function redact(text: string, secret: string): string {
+  return secret.length > 0 ? text.split(secret).join("[redacted]") : text;
+}
+
+function clip(text: string, secret: string): string {
+  const redacted = redact(text, secret).trim();
+  return redacted.length > 300 ? redacted.slice(0, 300) : redacted;
 }

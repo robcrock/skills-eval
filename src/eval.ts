@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createXaiClient, DEFAULT_TIMEOUT_MS, requireApiKey } from "./client.ts";
+import { canonicalModel, createClient, DEFAULT_TIMEOUT_MS, requireApiKey } from "./client.ts";
 import { loadSkill, loadTasks } from "./load.ts";
 import { renderReport, summarize } from "./report.ts";
 import { runEval } from "./run.ts";
 
-// Eval run: load a dataset, call the xAI adapter on each task × arm × trial,
+// Eval run: load a dataset, call the model adapter on each task × arm × trial,
 // evaluate with graders, write JSONL + markdown under results/.
 
 const root = resolve(import.meta.dirname, "..");
@@ -57,9 +57,10 @@ async function main(): Promise<void> {
     arg("timeout") ?? process.env.EVAL_TIMEOUT_MS ?? String(DEFAULT_TIMEOUT_MS),
     "--timeout",
   );
-  const model = arg("model") ?? process.env.XAI_MODEL ?? "grok-4.7";
+  const requestedModel = arg("model") ?? process.env.XAI_MODEL ?? "grok-4.7";
   const skillFilter = arg("skill");
-  const apiKey = requireApiKey();
+  requireApiKey();
+  const model = canonicalModel(requestedModel);
 
   const tasks = loadTasks(root, skillFilter);
   const skills = new Map<string, string>();
@@ -70,7 +71,7 @@ async function main(): Promise<void> {
   const records = await runEval({
     tasks,
     skills,
-    client: createXaiClient(apiKey, { timeoutMs }),
+    client: createClient({ timeoutMs }),
     model,
     trials,
     concurrency,
