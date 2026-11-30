@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { ApiError, isRequestTimeout, type ChatClient, type TokenUsage } from "./client.ts";
 import { gradeOutput, type Grade } from "./graders.ts";
-import type { LoadedTask } from "./load.ts";
+import { applicableGraders, type LoadedTask } from "./load.ts";
 
 export type Condition = "baseline" | "with-skill";
 
@@ -19,6 +19,7 @@ export type TrialRecord = {
   ttftMs: number | null;
   attempts: number;
   error: string | null;
+  shouldTrigger: boolean;
 };
 
 const CONDITIONS: Condition[] = ["baseline", "with-skill"];
@@ -146,6 +147,7 @@ async function runTrial(
           { role: "user" as const, content: job.task.prompt },
         ]
       : [{ role: "user" as const, content: job.task.prompt }];
+  const names = applicableGraders(job.task);
   const started = performance.now();
   let attempts = 0;
 
@@ -153,7 +155,7 @@ async function runTrial(
     attempts += 1;
     try {
       const completion = await options.client.complete({ model: options.model, messages });
-      const graders = gradeOutput(job.task.graders, completion.content, job.task.maxDurationMs);
+      const graders = gradeOutput(names, completion.content, job.task.maxDurationMs);
       return trialRecord(job, {
         passed: graders.every((grader) => grader.pass),
         graders,
@@ -172,7 +174,7 @@ async function runTrial(
       }
       return trialRecord(job, {
         passed: false,
-        graders: job.task.graders.map((name) => ({
+        graders: names.map((name) => ({
           name,
           pass: false,
           reason: "request failed",
@@ -208,6 +210,7 @@ function trialRecord(
     task: job.task.task,
     condition: job.condition,
     trial: job.trial,
+    shouldTrigger: job.task.shouldTrigger,
     ...fields,
   };
 }

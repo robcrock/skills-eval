@@ -1,0 +1,9 @@
+# Not an animation request. no-transition-all fails transition: all and a reply with no code.
+prompt: |
+  Build a table of invoices. Clicking a column header should sort the rows by date, customer, or amount.
+  Put the implementation in one fenced code block.
+should_trigger: false
+graders:
+  - no-transition-all
+expected_checks:
+  - no-transition-all

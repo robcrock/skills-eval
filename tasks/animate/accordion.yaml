@@ -1,0 +1,12 @@
+# Height is the accordion exception, so no-layout-animation does not apply. Cap is the 300ms UI ceiling.
+prompt: |
+  Build an FAQ accordion. Opening a question should reveal the answer, and closing it should hide the answer again.
+  Use CSS or Motion. Put the implementation in one fenced code block.
+graders:
+  - no-ease-in
+  - enter-ease-out
+  - no-transition-all
+  - no-scale-from-zero
+  - reduced-motion
+  - max-duration
+maxDurationMs: 300

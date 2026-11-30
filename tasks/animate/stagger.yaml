@@ -1,0 +1,12 @@
+# Group entrance. The recipe fades with keyframes at 300ms, so no-keyframes does not apply.
+prompt: |
+  When the dashboard loads, the cards should come in one after another.
+  Use CSS or Motion. Put the implementation in one fenced code block.
+graders:
+  - no-ease-in
+  - enter-ease-out
+  - no-transition-all
+  - no-layout-animation
+  - no-scale-from-zero
+  - max-duration
+maxDurationMs: 300

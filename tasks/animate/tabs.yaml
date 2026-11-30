@@ -1,0 +1,13 @@
+# The indicator moves on screen, so the recipe uses ease-in-out. Cap is the 300ms UI ceiling.
+prompt: |
+  The tabs need a highlight that moves to the tab I click, and the label color should change with it.
+  Use CSS or Motion. Put the implementation in one fenced code block.
+graders:
+  - no-ease-in
+  - no-transition-all
+  - no-layout-animation
+  - no-scale-from-zero
+  - reduced-motion
+  - max-duration
+  - no-keyframes
+maxDurationMs: 300

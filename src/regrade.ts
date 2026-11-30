@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { gradeOutput, type Grade } from "./graders.ts";
-import { loadTasks } from "./load.ts";
+import { applicableGraders, loadTasks } from "./load.ts";
 import { renderReport, summarize } from "./report.ts";
 import type { Condition, TrialRecord } from "./run.ts";
 
@@ -33,13 +33,14 @@ for (const [index, line] of readFileSync(file, "utf8").split("\n").entries()) {
     typeof raw.attempts === "number" && Number.isInteger(raw.attempts) && raw.attempts >= 1
       ? raw.attempts
       : 1;
+  const names = applicableGraders(task);
   let graders: Grade[];
   let passed: boolean;
   if (error) {
-    graders = task.graders.map((name) => ({ name, pass: false, reason: "request failed" }));
+    graders = names.map((name) => ({ name, pass: false, reason: "request failed" }));
     passed = false;
   } else {
-    graders = gradeOutput(task.graders, raw.output, task.maxDurationMs);
+    graders = gradeOutput(names, raw.output, task.maxDurationMs);
     passed = graders.every((grader) => grader.pass);
     if (Boolean(raw.passed) !== passed) {
       const before = raw.passed ? "pass" : "fail";
@@ -63,6 +64,7 @@ for (const [index, line] of readFileSync(file, "utf8").split("\n").entries()) {
     ttftMs: null,
     attempts,
     error,
+    shouldTrigger: task.shouldTrigger,
   });
 }
 

@@ -1,0 +1,9 @@
+# Not an animation request. Any code block without transition: all passes, and a reply with no code fails.
+prompt: |
+  Write a Node script that takes a directory path and prints how many files are in it.
+  Put the implementation in one fenced code block.
+should_trigger: false
+graders:
+  - no-transition-all
+expected_checks:
+  - no-transition-all

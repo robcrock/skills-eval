@@ -1,7 +1,6 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { GRADERS } from "./graders.ts";
 import { taskSchema } from "./schema.ts";
 
 export type LoadedTask = {
@@ -9,8 +8,17 @@ export type LoadedTask = {
   task: string;
   prompt: string;
   graders: string[];
+  shouldTrigger: boolean;
+  expectedChecks?: string[];
   maxDurationMs?: number;
 };
+
+/** Graders that count for this task. Omitting expectedChecks scores every grader. */
+export function applicableGraders(task: Pick<LoadedTask, "graders" | "expectedChecks">): string[] {
+  const expected = task.expectedChecks;
+  if (!expected) return task.graders;
+  return task.graders.filter((name) => expected.includes(name));
+}
 
 function readTask(file: string, skill: string, task: string): LoadedTask {
   const parsed = taskSchema.safeParse(parseYaml(readFileSync(file, "utf8")));
@@ -18,13 +26,19 @@ function readTask(file: string, skill: string, task: string): LoadedTask {
     const detail = parsed.error.issues.map((issue) => issue.message).join("; ");
     throw new Error(`${file} is invalid: ${detail}`);
   }
-  for (const name of parsed.data.graders) {
-    if (!GRADERS[name]) throw new Error(`${file}: unknown grader ${name}`);
-  }
-  if (parsed.data.graders.includes("max-duration") && parsed.data.maxDurationMs === undefined) {
+  const data = parsed.data;
+  if (data.graders.includes("max-duration") && data.maxDurationMs === undefined) {
     throw new Error(`${file}: max-duration requires maxDurationMs`);
   }
-  return { skill, task, ...parsed.data };
+  return {
+    skill,
+    task,
+    prompt: data.prompt,
+    graders: data.graders,
+    shouldTrigger: data.should_trigger,
+    expectedChecks: data.expected_checks,
+    maxDurationMs: data.maxDurationMs,
+  };
 }
 
 export function loadTasks(root: string, skillFilter?: string): LoadedTask[] {
