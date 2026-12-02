@@ -5,7 +5,7 @@ import { loadSkill, loadTasks } from "./load.ts";
 import { renderReport, summarize } from "./report.ts";
 import { runEval } from "./run.ts";
 
-// Eval run: load a dataset, call the model adapter on each task × arm × trial,
+// Eval run: load a dataset, call the model adapter on each task × condition × trial,
 // evaluate with graders, write JSONL + markdown under results/.
 
 const root = resolve(import.meta.dirname, "..");

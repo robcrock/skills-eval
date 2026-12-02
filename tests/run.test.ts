@@ -11,7 +11,7 @@ import {
 } from "../src/client.ts";
 import { loadSkill, loadTasks, type Dataset } from "../src/load.ts";
 import { renderReport, summarize } from "../src/report.ts";
-import { runEval, type Arm, type Condition, type TrialRecord } from "../src/run.ts";
+import { runEval, type Condition, type TrialRecord } from "../src/run.ts";
 
 const root = resolve(import.meta.dirname, "..");
 
@@ -42,15 +42,14 @@ const bad = `
 @keyframes pop { from { height: 0; } to { height: 40px; } }
 `;
 
-test("eval harness aliases keep Adapter, Arm, and Dataset aligned", () => {
+test("eval harness aliases keep Adapter and Dataset aligned", () => {
   const adapter: Adapter = {
     async complete() {
       return completion("ok");
     },
   };
   const client: ChatClient = adapter;
-  const arm: Arm = "baseline";
-  const condition: Condition = arm;
+  const condition: Condition = "baseline";
   const dataset: Dataset = loadTasks(root, "animate");
   expect(client).toBe(adapter);
   expect(condition).toBe("baseline");
