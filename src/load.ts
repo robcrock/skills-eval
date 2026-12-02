@@ -99,15 +99,3 @@ export function loadSkill(root: string, skill: string): string {
   }
   return prompt;
 }
-
-/**
- * Condition on a saved trial row.
- * Result JSONL uses `condition`. A row that still stores that value as `arm`
- * is accepted here and mapped to `condition`. `condition` wins when both are set.
- */
-export function trialCondition(row: object): "baseline" | "with-skill" | undefined {
-  const record = row as { condition?: unknown; arm?: unknown };
-  const value = record.condition ?? record.arm;
-  if (value === "baseline" || value === "with-skill") return value;
-  return undefined;
-}

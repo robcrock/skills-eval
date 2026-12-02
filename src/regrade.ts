@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { evaluate, type Grade } from "./graders.ts";
-import { applicableGraders, loadTasks, trialCondition } from "./load.ts";
+import { applicableGraders, loadTasks } from "./load.ts";
 import { renderReport, summarize } from "./report.ts";
 import type { Condition, TrialRecord } from "./run.ts";
 
@@ -24,15 +24,14 @@ for (const [index, line] of readFileSync(file, "utf8").split("\n").entries()) {
   } catch {
     throw new Error(`${file}:${index + 1} is not JSON`);
   }
-  const row = readTrial(raw);
-  if (!row) throw new Error(`${file}:${index + 1} is not a trial record`);
-  const task = tasks.get(`${row.skill}/${row.task}`);
-  if (!task) throw new Error(`${file}:${index + 1} has no task ${row.skill}/${row.task}`);
+  if (!isRaw(raw)) throw new Error(`${file}:${index + 1} is not a trial record`);
+  const task = tasks.get(`${raw.skill}/${raw.task}`);
+  if (!task) throw new Error(`${file}:${index + 1} has no task ${raw.skill}/${raw.task}`);
 
-  const error = typeof row.error === "string" && row.error ? row.error : null;
+  const error = typeof raw.error === "string" && raw.error ? raw.error : null;
   const attempts =
-    typeof row.attempts === "number" && Number.isInteger(row.attempts) && row.attempts >= 1
-      ? row.attempts
+    typeof raw.attempts === "number" && Number.isInteger(raw.attempts) && raw.attempts >= 1
+      ? raw.attempts
       : 1;
   const names = applicableGraders(task);
   let graders: Grade[];
@@ -41,24 +40,24 @@ for (const [index, line] of readFileSync(file, "utf8").split("\n").entries()) {
     graders = names.map((name) => ({ name, pass: false, reason: "request failed" }));
     passed = false;
   } else {
-    graders = evaluate(names, row.output, task.maxDurationMs);
+    graders = evaluate(names, raw.output, task.maxDurationMs);
     passed = graders.every((grader) => grader.pass);
-    if (Boolean(row.passed) !== passed) {
-      const before = row.passed ? "pass" : "fail";
+    if (Boolean(raw.passed) !== passed) {
+      const before = raw.passed ? "pass" : "fail";
       const after = passed ? "pass" : "fail";
       console.error(
-        `${row.skill}/${row.task} ${row.condition} trial ${row.trial}: ${before} -> ${after}`,
+        `${raw.skill}/${raw.task} ${raw.condition} trial ${raw.trial}: ${before} -> ${after}`,
       );
     }
   }
   records.push({
-    skill: row.skill,
-    task: row.task,
-    condition: row.condition,
-    trial: row.trial,
+    skill: raw.skill,
+    task: raw.task,
+    condition: raw.condition,
+    trial: raw.trial,
     passed,
     graders,
-    output: row.output,
+    output: raw.output,
     finishReason: null,
     usage: null,
     latencyMs: null,
@@ -83,27 +82,14 @@ type Raw = {
   attempts?: unknown;
 };
 
-function readTrial(value: unknown): Raw | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const record = value as Record<string, unknown>;
-  const condition = trialCondition(record);
-  if (
-    typeof record.skill !== "string" ||
-    typeof record.task !== "string" ||
-    condition === undefined ||
-    typeof record.trial !== "number" ||
-    typeof record.output !== "string"
-  ) {
-    return undefined;
-  }
-  return {
-    skill: record.skill,
-    task: record.task,
-    condition,
-    trial: record.trial,
-    passed: record.passed as boolean | undefined,
-    output: record.output,
-    error: record.error,
-    attempts: record.attempts,
-  };
+function isRaw(value: unknown): value is Raw {
+  if (typeof value !== "object" || value === null) return false;
+  const row = value as Record<string, unknown>;
+  return (
+    typeof row.skill === "string" &&
+    typeof row.task === "string" &&
+    (row.condition === "baseline" || row.condition === "with-skill") &&
+    typeof row.trial === "number" &&
+    typeof row.output === "string"
+  );
 }
