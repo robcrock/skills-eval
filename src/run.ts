@@ -9,15 +9,12 @@ import {
 import { evaluate, type Grade } from "./graders.ts";
 import { applicableGraders, type LoadedTask } from "./load.ts";
 
-/** Arm of the paired A/B (also called a condition): no skill vs skill as system prompt. */
+/** Paired setup for one task: no skill, or the skill as the system prompt. */
 export type Condition = "baseline" | "with-skill";
 
-/** Alias for Condition when speaking in experiment / harness terms. */
-export type Arm = Condition;
-
 /**
- * One sample for a task × arm. Closest to a single-trace row in LLM observability
- * tools (one model span inside). JSONL field names stay `condition` and `trial`.
+ * One sample for a task × condition. Closest to a single-trace row in LLM observability
+ * tools (one model span inside). The JSONL field is `condition`.
  */
 export type TrialRecord = {
   skill: string;
